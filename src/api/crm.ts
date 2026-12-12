@@ -12,6 +12,7 @@ import { effectiveConfig } from '../runtime-settings.js'
 import { registerIntegrations } from './crm-integrations.js'
 import { createWorkspaceAccess } from '../workspaces.js'
 import { registerPartners } from './crm-partners.js'
+import { registerPersonal } from './crm-personal.js'
 import { registerKeywords } from './crm-keywords.js'
 
 export function registerCrm(app: FastifyInstance, root: Database, base: Config, workspaces?: ReturnType<typeof createWorkspaceAccess>) {
@@ -23,6 +24,7 @@ export function registerCrm(app: FastifyInstance, root: Database, base: Config, 
   const config = access.config
   registerIntegrations(app)
   registerCustomers(app, db, config)
+  registerPersonal(app, db, config)
   registerReports(app, db, config, () => effectiveConfig(db, config))
   registerCalendar(app, db)
   registerProviders(app, db, config)

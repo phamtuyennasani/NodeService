@@ -11,14 +11,14 @@ type WebsiteDraft = Pick<Website, 'name' | 'customer_id' | 'domain' | 'webhook_u
 type Secret = { title: string; value: string; laravelConfig?: string };
 type CatalogCheck = { status: 'synced' | 'cached' | 'not_configured' | 'busy'; count: number; synced_at: string | null };
 
-export function Websites({ query }: { query: URLSearchParams }) {
+export function Websites({ query, personal = false }: { query: URLSearchParams; personal?: boolean }) {
   const screens = Grid.useBreakpoint();
-  const [customerId, setCustomerId] = useState(query.get('customer_id') ?? undefined);
+  const [customerId, setCustomerId] = useState(personal ? undefined : query.get('customer_id') ?? undefined);
   const [search, setSearch] = useState('');
   const [cursor, setCursor] = useState<string[]>([]);
   const q = useSearchValue(search);
   const [selectedId, setSelectedId] = useState(query.get('website'));
-  const [editing, setEditing] = useState<Website | 'new' | null>(null);
+  const [editing, setEditing] = useState<Website | 'new' | null>(personal && query.get('add') === '1' ? 'new' : null);
   const [secret, setSecret] = useState<Secret | null>(null);
   const laravelConfig = secret?.laravelConfig;
   const [signingSite, setSigningSite] = useState<Website | null>(null);
@@ -29,8 +29,8 @@ export function Websites({ query }: { query: URLSearchParams }) {
   const [form] = Form.useForm<WebsiteDraft>();
   const { message, modal } = App.useApp();
   const formCustomer = Form.useWatch('customer_id', form);
-  const customers = useCatalog('/customers', customerId);
-  const formCustomers = useCatalog('/customers', formCustomer);
+  const customers = useCatalog('/customers', customerId, undefined, !personal);
+  const formCustomers = useCatalog('/customers', formCustomer, undefined, !personal);
   const sites = useResource<Collection<Website>>(withQuery('/websites', { customer_id: customerId, q, cursor: cursor.at(-1), limit: 12 }));
   const details = useResource<Collection<Website>>(selectedId ? withQuery('/websites', { id: selectedId, limit: 1 }) : null);
   const selected = details.data?.data[0] ?? sites.data?.data.find((site) => site.id === selectedId);
@@ -129,7 +129,7 @@ export function Websites({ query }: { query: URLSearchParams }) {
     modal.confirm({
       title,
       content: action === 'revoke' ? 'Các lệnh gọi mới từ website dùng token này sẽ bị từ chối.' :
-        action === 'webhook' ? 'Sau khi cấp, hãy cập nhật khóa ký trên Laravel trước lần giao bài tiếp theo.' :
+        action === 'webhook' ? 'Sau khi cấp, hãy cập nhật khóa ký trên website trước lần giao bài tiếp theo.' :
           'Sau khi cấp, hãy lưu token mới trên backend của website. Token đang dùng sẽ hết hiệu lực.',
       okText: title,
       okButtonProps: { danger: action === 'revoke' },
@@ -160,8 +160,8 @@ export function Websites({ query }: { query: URLSearchParams }) {
     <Panel className="table-panel record-panel">
       <div className="table-toolbar">
         <Input prefix={<SearchOutlined />} placeholder="Tìm website hoặc tên miền" aria-label="Tìm website" allowClear value={search} onChange={(event) => { setSearch(event.target.value); setCursor([]); }} />
-        <Select allowClear value={customerId} placeholder="Tất cả khách hàng" aria-label="Khách hàng" loading={customers.loading} showSearch={customers.searchConfig}
-          options={customers.options} onChange={(value) => { setCustomerId(value); setCursor([]); }} />
+        {!personal && <Select allowClear value={customerId} placeholder="Tất cả khách hàng" aria-label="Khách hàng" loading={customers.loading} showSearch={customers.searchConfig}
+          options={customers.options} onChange={(value) => { setCustomerId(value); setCursor([]); }} />}
       </div>
       <Table rowKey="id" dataSource={rows} loading={sites.loading} scroll={screens.md ? { x: 810 } : undefined} pagination={false}
         locale={{ emptyText: <EmptyState description="Chưa có website phù hợp" /> }}
@@ -169,7 +169,7 @@ export function Websites({ query }: { query: URLSearchParams }) {
           { title: 'Website', key: 'name', render: (_, row) => <button className="table-link contact-name" onClick={() => setSelectedId(row.id)}>
             <span className="record-site-icon" aria-hidden="true"><GlobalOutlined /></span><span><strong>{row.name}</strong><small>{row.domain}</small></span>
           </button> },
-          { title: 'Khách hàng', dataIndex: 'customer_name', responsive: ['md'] },
+          { title: 'Khách hàng', dataIndex: 'customer_name', responsive: ['md'], hidden: personal },
           { title: 'Token', dataIndex: 'token_hint', width: screens.md ? undefined : 100, render: (value) => <span className={'record-pill ' + (value ? 'is-service' : '')}>{value ? 'Đã cấp' : 'Chưa cấp'}</span> },
           { title: 'Bài đã viết', dataIndex: 'article_count', responsive: ['md'], align: 'right' },
           { title: 'API dùng gần nhất', dataIndex: 'last_seen_at', responsive: ['md'], render: datetime },
@@ -186,7 +186,8 @@ export function Websites({ query }: { query: URLSearchParams }) {
           <Descriptions column={1} size="small" items={[
             { key: 'customer', label: 'Khách hàng', children: selected.customer_name },
             { key: 'domain', label: 'Tên miền', children: selected.domain },
-            { key: 'url', label: 'Webhook Laravel', children: selected.webhook_url || 'Chưa cấu hình' },
+            { key: 'url', label: personal ? 'URL nhận bài' : 'Webhook Laravel', children: selected.webhook_url || 'Chưa cấu hình' },
+            ...(personal ? [{ key: 'webhook-key', label: 'Khóa webhook', children: selected.webhook_secret_configured ? 'Đã cấp' : 'Chưa cấp' }] : []),
             { key: 'catalog', label: 'URL danh mục liên kết', children: <span style={{ overflowWrap: 'anywhere' }}>{selected.content_catalog_url || 'Chưa cấu hình'}</span> },
             ...(selected.content_catalog_url ? [
               { key: 'catalog-checked', label: 'Kiểm tra danh mục gần nhất', children: datetime(selected.content_catalog_checked_at) },
@@ -199,12 +200,14 @@ export function Websites({ query }: { query: URLSearchParams }) {
             { key: 'seen', label: 'API dùng gần nhất', children: datetime(selected.last_seen_at) },
             { key: 'articles', label: 'Bài đã viết', children: selected.article_count },
           ]} />
+          {personal && <Alert showIcon type={selected.webhook_url && selected.webhook_secret_configured ? 'info' : 'warning'}
+            title="Nhận bài theo lịch đăng" description="Nhập URL nhận bài, cấp khóa webhook rồi cài khóa trên website. Website cần xác minh chữ ký và xử lý trường PublishAt để đăng bài. Token và khóa ký máy chủ chỉ cần khi website gọi API của CRM." />}
           {selected.content_catalog_error && <Alert type="warning" showIcon title="Chưa đọc được danh mục liên kết" description={selected.content_catalog_error} />}
           <div className="drawer-actions"><Space wrap>
             <Button disabled={!selected.content_catalog_url || Boolean(checkingCatalogId && checkingCatalogId !== selected.id)} loading={checkingCatalogId === selected.id} onClick={() => void checkCatalog(selected)}>Kiểm tra danh mục</Button>
             <Button icon={<KeyOutlined />} onClick={() => manageSecret(selected, 'token')}>{selected.token_hint ? 'Đổi token' : 'Cấp token'}</Button>
             {selected.token_hint && <Button danger onClick={() => manageSecret(selected, 'revoke')}>Thu hồi token</Button>}
-            <Button onClick={() => manageSecret(selected, 'webhook')}>Cấp khóa webhook</Button>
+            <Button type={personal && !selected.webhook_secret_configured ? 'primary' : 'default'} onClick={() => manageSecret(selected, 'webhook')}>Cấp khóa webhook</Button>
             <Button onClick={() => { setSigningSite(selected); setPublicKey(''); }}>{selected.signing_key_fingerprint ? 'Thay khóa ký' : 'Đăng ký khóa ký'}</Button>
           </Space></div>
           <Button type="link" onClick={() => go('jobs', { website_id: selected.id })}>Xem yêu cầu viết của website</Button>
@@ -223,12 +226,12 @@ export function Websites({ query }: { query: URLSearchParams }) {
     <Modal title={editing === 'new' ? 'Thêm website' : 'Chỉnh sửa website'} open={Boolean(editing)} onCancel={() => setEditing(null)}
       onOk={() => form.submit()} okText="Lưu website" confirmLoading={saving} zIndex={1100} forceRender>
       <Form form={form} layout="vertical" onFinish={save}>
-        <Form.Item name="customer_id" label="Khách hàng" rules={[{ required: true, message: 'Chọn khách hàng.' }]}>
+        {!personal && <Form.Item name="customer_id" label="Khách hàng" rules={[{ required: true, message: 'Chọn khách hàng.' }]}>
           <Select showSearch={formCustomers.searchConfig} loading={formCustomers.loading} disabled={editing !== 'new'} options={formCustomers.options} />
-        </Form.Item>
+        </Form.Item>}
         <Form.Item name="name" label="Tên hiển thị" rules={[{ required: true, whitespace: true, message: 'Nhập tên website.' }]}><Input /></Form.Item>
         <Form.Item name="domain" label="Tên miền" rules={[{ required: true, whitespace: true, message: 'Nhập tên miền website.' }]}><Input placeholder="example.vn" /></Form.Item>
-        <Form.Item name="webhook_url" label="URL webhook nhận bài" extra="Chỉ cần khi website nhận bài tự động theo lịch."
+        <Form.Item name="webhook_url" label="URL webhook nhận bài" extra={personal ? 'Để hẹn đăng, nhập URL nhận bài của website. Sau khi lưu, cấp khóa webhook và cấu hình khóa trên website.' : 'Chỉ cần khi website nhận bài tự động theo lịch.'}
           rules={[{ pattern: /^https?:\/\//i, transform: (value: string | null | undefined) => value?.trim() || undefined, message: 'Nhập URL hợp lệ.' }]}>
           <Input placeholder="https://example.vn/api/webhooks/ai-articles" maxLength={2048} />
         </Form.Item>

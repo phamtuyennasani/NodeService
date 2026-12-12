@@ -36,6 +36,7 @@ interface Job extends LanguageWriting {
   site_id: string
   customer_id: string
   mode: 'scheduled' | 'preview' | 'rewrite'
+  publish_at?: Date
   provider: Provider
   model: string
   keyword: string
@@ -144,11 +145,14 @@ async function transition(
       $set: { status: article ? 'used' : 'released' },
     }, { session })
     if (job.mode === 'scheduled') {
+      if (job.publish_at && await collection(source, 'jobs').findOne({
+        _id: job._id, publication_canceled_at: { $exists: true },
+      }, { session, projection: { _id: 1 } })) return true
       const event = article ? 'article.ready' : 'article.failed'
       await collection(source, 'webhook_deliveries').updateOne({ job_id: job._id, event }, {
         $setOnInsert: {
           _id: randomUUID(), job_id: job._id, site_id: job.site_id, event, status: 'pending',
-          next_attempt_at: now, attempt_count: 0, lease_token: null, lease_expires_at: null,
+          next_attempt_at: article && job.publish_at && job.publish_at > now ? job.publish_at : now, attempt_count: 0, lease_token: null, lease_expires_at: null,
           delivered_at: null, error: null, http_status: null, created_at: now, updated_at: now,
         },
       }, { upsert: true, session })

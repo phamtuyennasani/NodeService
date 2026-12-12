@@ -113,6 +113,8 @@ async function assertOpenDialogResizes(page: Page, dialog: Locator, state: strin
 }
 
 async function assertIsolated(page: Page, dialog: Locator, selectors: string[]) {
+  // The dialog can move a button under the last click. Compare the same hover state in every layout.
+  await page.mouse.move(0, 0);
   await assertDialogFitsViewport(page, dialog, 'default site CSS');
   const baseline = await Promise.all(selectors.map(selector => appearance(dialog.locator(selector))));
   const launch = page.getByRole('button', { name: 'Viết bài AI', exact: true });

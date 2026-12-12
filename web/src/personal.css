@@ -1,0 +1,28 @@
+.personal-balance {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  margin-bottom: 1.5rem;
+  gap: 1.5rem;
+  padding: 1.4rem 1.6rem;
+  border-radius: var(--radius);
+  background: #e9efe3;
+  color: #264632;
+  font-variant-numeric: tabular-nums;
+}
+.personal-balance > div { display: grid; gap: .4rem; min-width: 0; align-content: start; }
+.personal-balance > div + div { border-inline-start: 1px solid #c9d6c5; padding-inline-start: 1.6rem; }
+.personal-balance strong { font: 630 1.5rem/1.22 var(--display-font); letter-spacing: -.03em; overflow-wrap: anywhere; }
+.personal-balance span, .personal-balance small, .personal-balance a { font-size: .8125rem; line-height: 1.5; }
+.personal-balance a { width: fit-content; font-weight: 600; text-underline-offset: .22em; }
+.personal-connection { max-width: 40rem; }
+.personal-connection .ant-alert, .personal-compose .ant-alert { margin-bottom: 1rem; overflow-wrap: anywhere; }
+.personal-connection p, .personal-start p, .personal-hint { line-height: 1.6; max-width: 65ch; }
+.personal-hint { margin: -.5rem 0 1rem; font-size: .8125rem; overflow-wrap: anywhere; }
+.personal-detail { display: grid; gap: 1.2rem; justify-items: start; overflow-wrap: anywhere; }
+.personal-detail .article-preview { min-width: 0; max-width: 100%; }
+.personal-compose .ant-radio-group { display: flex; flex-wrap: wrap; gap: .5rem; }
+@media (max-width: 600px) {
+  .personal-balance { grid-template-columns: minmax(0, 1fr); padding: 1.1rem; gap: 1rem; }
+  .personal-balance > div + div { padding-inline-start: 0; padding-top: 1rem; border: 0; border-top: 1px solid #c9d6c5; }
+  .personal-balance strong { font-size: 1.25rem; }
+}

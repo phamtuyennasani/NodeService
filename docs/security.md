@@ -75,7 +75,7 @@ Node giới hạn body 1 MiB, body đăng nhập/đổi mật khẩu 8 KiB, head
 
 - Mỗi tài khoản tối đa 10 lượt xác thực trong cửa sổ 5 phút, bao gồm tài khoản không tồn tại. Bộ đếm MongoDB dùng chung giữa các replica; TTL dọn dữ liệu hết hạn. Đăng nhập còn có giới hạn 10 yêu cầu/phút/IP tại endpoint.
 - Đổi mật khẩu tối đa 5 lượt/5 phút; thao tác kiểm tra/băm mật khẩu tối đa 2 tác vụ đồng thời trên một API process. Yêu cầu vượt tải nhận 503 thay vì xếp hàng không giới hạn.
-- Mật khẩu mới dài 12–256 ký tự, lưu bằng scrypt với salt. Dùng mật khẩu dài, riêng cho CRM, không chia sẻ tài khoản quản trị. Vai trò `root` cấp và quản lý các nhóm đối tác. Vai trò `provider` quản trị toàn bộ nghiệp vụ trong đúng nhóm được cấp. Tài khoản cũ chưa có trường `role` được giữ quyền root để tương thích khi nâng cấp.
+- Mật khẩu mới dài 12–256 ký tự, lưu bằng scrypt với salt. Dùng mật khẩu dài, riêng cho CRM, không chia sẻ tài khoản quản trị. Vai trò `root` cấp và quản lý các nhóm đối tác. Vai trò `provider` quản trị toàn bộ nghiệp vụ trong đúng nhóm được cấp. Vai trò `customer` dùng chức năng cá nhân cho một hồ sơ khách hàng. Tài khoản cũ chưa có trường `role` được giữ quyền root để tương thích khi nâng cấp.
 - Production dùng cookie `__Host-crm_session`: `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, không có `Domain`. Cookie cũ `crm_session` không được nhận trong production; sau nâng cấp cần đăng nhập lại. Dev giữ tên cookie cũ để chạy HTTP cục bộ.
 - Nếu không chọn **Ghi nhớ đăng nhập**, cookie là cookie phiên trình duyệt, máy chủ vẫn áp dụng hạn tối đa 12 giờ hoặc 30 phút không có yêu cầu hợp lệ được ký. Nếu chọn ghi nhớ, cookie/phiên có hạn tối đa 30 ngày và hết hạn sau 7 ngày không hoạt động. Đổi mật khẩu thu hồi các phiên rồi tạo phiên mới trong transaction. Phiên gắn phiên bản mật khẩu để vô hiệu khi hash thay đổi ngoài luồng thông thường. Kiểm tra origin và token CSRF tiếp tục áp dụng cho thao tác ghi.
 
@@ -83,9 +83,17 @@ Node giới hạn body 1 MiB, body đăng nhập/đổi mật khẩu 8 KiB, head
 
 Chỉ root được dùng `/api/crm/partners` để cấp, khóa/mở khóa hoặc đặt lại mật khẩu đối tác. Root chọn nhóm bằng query `workspace`, được gắn vào chữ ký trình duyệt. Khi lưu cài đặt, query này cũng được gắn vào action token. Tài khoản provider được ràng buộc vào `partner_id` trong hồ sơ đăng nhập và bị từ chối khi yêu cầu nhóm khác. Khách hàng, website, bài viết, báo cáo, cấu hình và sự kiện cập nhật của các nhóm nằm trong database riêng. API công khai tra website/token trong bảng định tuyến do máy chủ quản lý để chọn nhóm, sau đó vẫn kiểm tra token và chữ ký website.
 
-Khóa nhóm thu hồi phiên, thiết bị tin cậy và challenge của tài khoản provider, chặn đăng nhập cùng API/widget của nhóm. Worker cập nhật trạng thái khoảng 4 giây một lần, dừng nhận lượt mới và chờ lượt đang chạy hoàn tất. Đặt lại mật khẩu cũng thu hồi phiên và challenge trong cùng transaction. Khi tạo đối tác, root cấp email đã xác minh độc lập tương tự CLI tạo quản trị viên. Đối tác vẫn phải xác minh OTP khi đăng nhập. Chi tiết quyền MongoDB và sao lưu nhiều database nằm trong [hướng dẫn đối tác](../README.md#tài-khoản-đối-tác).
+Khóa nhóm thu hồi phiên, thiết bị tin cậy và challenge của cả tài khoản đối tác và tài khoản cá nhân trong nhóm, chặn đăng nhập cùng API/widget của nhóm. Worker cập nhật trạng thái khoảng 4 giây một lần, dừng nhận lượt mới và chờ lượt đang chạy hoàn tất. Đặt lại mật khẩu cũng thu hồi phiên và challenge trong cùng transaction. Khi tạo đối tác, root cấp email đã xác minh độc lập tương tự CLI tạo quản trị viên. Đối tác vẫn phải xác minh OTP khi đăng nhập. Chi tiết quyền MongoDB và sao lưu nhiều database nằm trong [hướng dẫn đối tác](../README.md#tài-khoản-đối-tác).
 
 API key AI của root không được sử dụng trong nhóm đối tác. Đối tác quản lý SMTP riêng. Nếu nhóm chưa cấu hình SMTP, luồng gửi OTP dùng SMTP của root để hỗ trợ đăng nhập lần đầu và xác minh email. Thông tin SMTP root không được trả cho provider. SMTP riêng đã lưu nhưng không đọc được hoặc gửi lỗi sẽ báo lỗi, không chuyển sang SMTP root.
+
+### Phân quyền khách hàng cá nhân
+
+Root và đối tác cấp tài khoản trong nhóm đang quản lý. Kiểm tra email nhận OTP và các website đã có trước khi cấp. Hồ sơ trong `customers` liên kết với một tài khoản `users` ở database gốc. Cả hai bản ghi được cập nhật trong cùng giao dịch khi tạo, khóa hoặc xóa tài khoản. Thay mật khẩu từ màn hình quản trị cũng thu hồi phiên, thiết bị tin cậy và các yêu cầu OTP còn hiệu lực.
+
+Mỗi yêu cầu CRM của khách phải có liên kết còn hoạt động tới đúng hồ sơ trong đúng nhóm. Máy chủ không nhận tham số `workspace` từ khách. Chỉ các cặp phương thức và đường dẫn đã cho phép trong `crm-session.ts` mới được truy cập. Mọi truy vấn website, lịch và bài viết đều lấy mã khách hàng từ phiên. Khách không dùng API báo cáo, bảng giá, sự kiện toàn nhóm, thiết lập nhà cung cấp hoặc sửa gói dịch vụ.
+
+Kết nối AI đã lưu chỉ dùng qua phiên CRM của chính khách. Khóa và địa chỉ gửi được mã hóa cùng nhau. Khi tạo yêu cầu bằng khóa đã lưu, CRM đối chiếu phiên bản kết nối lúc khách chọn, từ chối địa chỉ hoặc khóa khác gửi kèm, rồi sao chép bản mã vào yêu cầu. Xóa khóa đã lưu không hủy công việc đang chờ. Nếu cần thu hồi ngay, hủy lịch và thu hồi khóa tại nhà cung cấp AI. Xem [hướng dẫn cho khách hàng cá nhân](../README.md#tài-khoản-khách-hàng-cá-nhân).
 
 ### OTP, thiết bị tin cậy và email tài khoản
 

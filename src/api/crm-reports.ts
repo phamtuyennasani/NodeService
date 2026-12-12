@@ -18,7 +18,7 @@ import { cleanArticle, normalizeArticleFields } from '../worker/provider.js'
 import { DatabaseJobEvents, publishJobEvent } from '../job-events.js'
 import { excludedContentIdsSchema } from '../site-content.js'
 import { digest } from '../security.js'
-import { crmSessionCookieName } from './crm-session.js'
+import { crmSessionCookieName, customerScope } from './crm-session.js'
 import { registerJobPdfRoute } from './crm-job-pdf.js'
 
 const keys = z.object({ customer_id: idSchema.optional(), website_id: idSchema.optional() })
@@ -30,7 +30,7 @@ const reportFilters = listSchema.pick({ customer_id: true, website_id: true, fro
 const jobsSchema = listSchema.extend({ article_group_id: idSchema.optional(), status: z.enum(['scheduled', 'queued', 'writing', 'ready', 'completed', 'failed', 'canceled']).optional(), source: z.enum(['scheduled', 'schedule', 'preview', 'immediate', 'widget', 'rewrite']).optional(), provider: providerIdSchema.optional(), key_mode: z.enum(['own', 'service']).optional(), date_basis: z.literal('cost').optional(), issue: z.enum(['queue', 'overdue', 'future', 'stale', 'unpriced']).optional() })
 const deliveriesSchema = listSchema.extend({ status: z.enum(['pending', 'sending', 'delivered', 'failed']).optional(), event: z.enum(['article.ready', 'article.failed']).optional(), issue: z.enum(['queue', 'stale']).optional() })
 const idParams = z.object({ id: idSchema })
-const scheduleFields = z.object({ customer_id: idSchema.optional(), website_id: idSchema, model: writingFields.shape.model, keyword: z.string().trim().min(1).max(500), tone: z.string().trim().min(1).max(240), style: z.string().trim().min(1).max(500), length: articleLengthSchema, instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, ...articleIdentityFields, languages: writingFields.shape.languages, locale: writingFields.shape.locale, translation_source: writingFields.shape.translation_source, use_research: z.boolean().default(true), scheduled_at: timestampSchema }).strict()
+const scheduleFields = z.object({ saved_connection: idSchema.optional(), customer_id: idSchema.optional(), website_id: idSchema, model: writingFields.shape.model, keyword: z.string().trim().min(1).max(500), tone: z.string().trim().min(1).max(240), style: z.string().trim().min(1).max(500), length: articleLengthSchema, instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, ...articleIdentityFields, languages: writingFields.shape.languages, locale: writingFields.shape.locale, translation_source: writingFields.shape.translation_source, use_research: z.boolean().default(true), scheduled_at: timestampSchema }).strict()
 const immediateFields = scheduleFields.omit({ scheduled_at: true }).extend({ exclude_content_ids: excludedContentIdsSchema.optional(),
   keyword_selection: z.object({ analysis_id: idSchema, candidate_id: z.string().regex(/^[a-f0-9]{24}$/) }).strict().optional() })
 const rewriteFields = z.object({ instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, exclude_content_ids: excludedContentIdsSchema.optional() }).strict()
@@ -306,9 +306,16 @@ export function registerReports(app: FastifyInstance, db: Database, config: Conf
     response.once('close', cleanup)
     response.once('error', cleanup)
   })
-  app.post('/jobs', async (request, reply) => {
-    const fields = immediateFields.parse(request.body)
-    const site = await collection<any>(db, 'sites').findOne({ _id: fields.website_id })
+  const scheduledFields = scheduleFields.extend({ exclude_content_ids: excludedContentIdsSchema.optional(), publish: z.boolean().optional() })
+  for (const path of ['/jobs', '/schedules'] as const) app.post(path, async (request, reply) => {
+    const fields = path === '/jobs' ? immediateFields.parse(request.body) : scheduledFields.parse(request.body)
+    const owner = customerScope(request)
+    const publish = 'publish' in fields && fields.publish === true
+    if (!owner && (fields.saved_connection || publish)) {
+      throw new ApiError(403, 'customer_required', 'Tùy chọn này chỉ dùng trong tài khoản cá nhân.')
+    }
+    if (owner && !fields.key_mode) throw new ApiError(400, 'source_required', 'Chọn tín dụng hoặc API key riêng.')
+    const site = await collection(db, 'sites').findOne({ _id: fields.website_id, ...(owner ? { customer_id: owner } : {}) })
     if (!site) throw notFound()
     if (fields.customer_id && fields.customer_id !== site.customer_id) throw new ApiError(409, 'website_customer_mismatch', 'Website không thuộc khách hàng đã chọn.')
     const clientId = typeof request.headers['idempotency-key'] === 'string' && request.headers['idempotency-key'].trim()
@@ -322,6 +329,7 @@ export function registerReports(app: FastifyInstance, db: Database, config: Conf
       signing_public_key: site.signing_public_key,
       webhook_url: site.webhook_url ?? null,
       webhook_secret: site.webhook_secret ?? null,
+      ...(owner ? { personal: { owner, savedConnection: fields.saved_connection, publish } } : {}),
     } satisfies Site, clientId, {
       model: fields.model,
       ...languageMetadata(fields),
@@ -336,41 +344,8 @@ export function registerReports(app: FastifyInstance, db: Database, config: Conf
       key_mode: fields.key_mode,
       use_research: fields.use_research,
       exclude_content_ids: fields.exclude_content_ids,
-    }, 'preview', undefined, undefined, undefined, fields.keyword_selection)
-    return reply.code(202).send(result)
-  })
-
-  app.post('/schedules', async (request, reply) => {
-    const fields = scheduleFields.extend({ exclude_content_ids: excludedContentIdsSchema.optional() }).parse(request.body)
-    const site = await collection<any>(db, 'sites').findOne({ _id: fields.website_id })
-    if (!site) throw notFound()
-    if (fields.customer_id && fields.customer_id !== site.customer_id) throw new ApiError(409, 'website_customer_mismatch', 'Website không thuộc khách hàng đã chọn.')
-    const clientId = typeof request.headers['idempotency-key'] === 'string' && request.headers['idempotency-key'].trim()
-      ? request.headers['idempotency-key'].trim()
-      : randomUUID()
-    const result = await createJob(db, config, {
-      id: site._id,
-      customer_id: site.customer_id,
-      token_hash: site.token_hash ?? null,
-      proof_required: site.proof_required,
-      signing_public_key: site.signing_public_key,
-      webhook_url: site.webhook_url ?? null,
-      webhook_secret: site.webhook_secret ?? null,
-    } satisfies Site, clientId, {
-      model: fields.model,
-      ...languageMetadata(fields),
-      article_ref: fields.article_ref, translation_of_job_id: fields.translation_of_job_id,
-      keyword: fields.keyword,
-      tone: fields.tone,
-      style: fields.style,
-      length: fields.length,
-      instructions: fields.instructions,
-      keyAI: fields.keyAI,
-      base_url: fields.base_url,
-      key_mode: fields.key_mode,
-      use_research: fields.use_research,
-      exclude_content_ids: fields.exclude_content_ids,
-    }, 'scheduled', fields.scheduled_at)
+    }, path === '/jobs' ? 'preview' : 'scheduled', 'scheduled_at' in fields ? fields.scheduled_at : undefined,
+    undefined, undefined, 'keyword_selection' in fields ? fields.keyword_selection : undefined)
     return reply.code(202).send(result)
   })
   app.post('/jobs/:id/rewrite', async (request, reply) => {

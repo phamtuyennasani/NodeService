@@ -36,9 +36,27 @@ export type CrmSession = {
   user_id: string, username: string, display_name: string, csrf_token: string, id: string,
   browser_public_key: BrowserPublicKey, browser_binding: string,
   remember_me: boolean,
-  role?: 'root' | 'provider', partner?: AccountAccess['partner'],
+  role?: AccountAccess['role'], partner?: AccountAccess['partner'], customer_id?: string,
 }
 type Session = CrmSession
+
+// Deny new management endpoints by default. Match Fastify's registered route
+// (including its method), never a client-supplied URL prefix or customer ID.
+const personalRoutes = new Set([
+  'GET /session/bootstrap', 'GET /session', 'POST /logout', 'POST /password',
+  'GET /account', 'PATCH /account', 'POST /account/email/start', 'POST /account/email/resend',
+  'POST /account/email/verify', 'DELETE /account/devices', 'DELETE /account/devices/:id',
+  'GET /integrations', 'GET /integrations/:platform/:version/download',
+  'GET /websites', 'POST /websites', 'PATCH /websites/:id', 'DELETE /websites/:id',
+  'POST /websites/:id/token', 'DELETE /websites/:id/token', 'PUT /websites/:id/signing-key',
+  'POST /websites/:id/content-catalog/check', 'POST /websites/:id/webhook-secret',
+  'POST /jobs', 'POST /schedules', 'GET /personal/plan', 'PUT /personal/connection',
+  'DELETE /personal/connection', 'GET /personal/jobs', 'GET /personal/jobs/:id',
+  'DELETE /personal/schedules/:id',
+].map(route => route.replace(' /', ' /api/crm/')))
+
+const customerScopes = new WeakMap<FastifyRequest, string>()
+export const customerScope = (request: FastifyRequest) => customerScopes.get(request)
 
 const idleTimeout = (row: any) => row.remember_me === true ? rememberedIdleMs : sessionIdleMs
 const emailRevisionFilter = (user: { email_revision?: unknown }) => user.email_revision === undefined ? { $exists: false } : user.email_revision
@@ -188,6 +206,12 @@ export function registerSessions(app: FastifyInstance, db: Database, config: Con
     const user = await collection(db, 'users').findOne({ _id: row.user_id })
     if (!user || (row.credential_version && (!user.password_hash || row.credential_version !== digest(user.password_hash))) || (row.email_revision ?? 0) !== (user.email_revision ?? 0)) throw sessionRequired()
     const access = await (options.authorize ? options.authorize(request, user) : identify(user))
+    if (access.role === 'customer') {
+      if (!access.customer_id || !personalRoutes.has(`${request.method} ${request.routeOptions.url}`)) {
+        throw new ApiError(403, 'customer_forbidden', 'Tài khoản cá nhân không có quyền thực hiện thao tác này.')
+      }
+      customerScopes.set(request, access.customer_id)
+    }
     const session = { user_id: user._id, username: user.username, display_name: accountDisplayName(user), csrf_token: row.csrf_token, id: row._id,
       browser_public_key: browserKey, browser_binding: row.browser_binding, remember_me: row.remember_me === true, ...access }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -270,7 +294,7 @@ export function registerSessions(app: FastifyInstance, db: Database, config: Con
         if (!admitted.matchedCount) throw invalidLogin()
         const previous = request.cookies[cookieName]
         if (previous && /^[A-Za-z0-9_-]{43}$/.test(previous)) await collection(source, 'sessions').deleteOne({ _id: digest(previous) }, tx)
-        return newSession(source, user._id, user.password_hash, browserKey, remember_me, user.email_revision ?? 0, user.role === 'provider' ? user.partner_id : undefined)
+        return newSession(source, user._id, user.password_hash, browserKey, remember_me, user.email_revision ?? 0, access.partner?.id)
       })
       return sessionResponse(reply, username, accountDisplayName(user), session.token, session.csrfToken, session.browserBinding, remember_me, access)
     }
@@ -325,7 +349,7 @@ export function registerSessions(app: FastifyInstance, db: Database, config: Con
         }, $setOnInsert: { created_at: now } }, { ...tx, upsert: true })
       }
       if (challenge.previous_session_id) await collection(source, 'sessions').deleteOne({ _id: challenge.previous_session_id }, tx)
-      return { username: user.username, display_name: accountDisplayName(user), access, session: await newSession(source, user._id, user.password_hash, parseBrowserPublicKey(challenge.browser_public_key), challenge.remember_me, user.email_revision ?? 0, user.role === 'provider' ? user.partner_id : undefined) }
+      return { username: user.username, display_name: accountDisplayName(user), access, session: await newSession(source, user._id, user.password_hash, parseBrowserPublicKey(challenge.browser_public_key), challenge.remember_me, user.email_revision ?? 0, access.partner?.id) }
     })
     return sessionResponse(reply, result.username, result.display_name, result.session.token, result.session.csrfToken, result.session.browserBinding, challenge.remember_me, result.access)
   })
@@ -359,8 +383,8 @@ export function registerSessions(app: FastifyInstance, db: Database, config: Con
   })
   app.get('/session/bootstrap', async request => ({ browser_binding: sessions.get(request)!.browser_binding, server_time: Date.now() }))
   app.get('/session', async request => {
-    const { username, display_name, csrf_token, remember_me, role, partner } = sessions.get(request)!
-    return { username, display_name, csrf_token, remember_me, role, partner }
+    const { username, display_name, csrf_token, remember_me, role, partner, customer_id } = sessions.get(request)!
+    return { username, display_name, csrf_token, remember_me, role, partner, customer_id }
   })
   app.post('/session/authorize', { bodyLimit: 8 * 1024, config: { rateLimit: { max: 5, timeWindow: '5 minutes' } } }, async (request, reply) => {
     const fields = actionSchema.parse(request.body); const current = sessions.get(request)!
@@ -414,7 +438,7 @@ export function registerSessions(app: FastifyInstance, db: Database, config: Con
       await collection(source, 'crm_email_challenges').deleteMany({ user_id: current.user_id }, options)
       return newSession(source, current.user_id, passwordHash, current.browser_public_key, current.remember_me, user!.email_revision ?? 0, current.partner?.id)
     })
-    return sessionResponse(reply, current.username, current.display_name, session.token, session.csrfToken, session.browserBinding, current.remember_me, { role: current.role!, partner: current.partner ?? null })
+    return sessionResponse(reply, current.username, current.display_name, session.token, session.csrfToken, session.browserBinding, current.remember_me, { role: current.role!, partner: current.partner ?? null, customer_id: current.customer_id })
   })
   registerCrmAccount(app, db, config, { sessions, sendOtp, mailConfig, consumeAttempt: (action, account, max, reply) => consumeAccountAttempt(db, action, account, max, reply) })
   return sessions

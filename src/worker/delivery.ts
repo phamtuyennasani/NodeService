@@ -151,7 +151,12 @@ async function claimDelivery(db: Database, config: Config): Promise<Claim | bool
 
     const result = job?.result
     const payload = delivery.event === 'article.ready'
-      ? Array.isArray(result) ? result.map(normalizeArticleFields) : result
+      ? Array.isArray(result) ? result.map(value => {
+        const article = normalizeArticleFields(value)
+        // Include the customer's publication request in the signed JSON body.
+        return job?.publish_at instanceof Date && article && typeof article === 'object'
+          ? { ...article, PublishAt: job.publish_at.toISOString() } : article
+      }) : result
       : { error: { code: job?.error_code, message: job?.error_message } }
 
     return { delivery, lease, attemptId, input: {

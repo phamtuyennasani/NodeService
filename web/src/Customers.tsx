@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  App, Button, Descriptions, Drawer, Form, Grid, Input, InputNumber, Modal, Progress, Select, Space, Table, Tabs, Tag,
+  App, Button, Checkbox, Descriptions, Drawer, Form, Grid, Input, InputNumber, Modal, Progress, Select, Space, Table, Tabs, Tag,
 } from 'antd';
 import { ArrowRightOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type dayjs from 'dayjs';
@@ -35,7 +35,9 @@ function Profile({ customer }: { customer: Customer }) {
     `${model.display_name} · ${provider.display_name}`] as const)));
   return <>
     <Descriptions className="profile-description" column={1} size="small" items={[
-      { key: 'mode', label: 'Gói viết', children: customer.key_mode === 'service' ? 'Key dịch vụ' : 'Key riêng' },
+      { key: 'login', label: 'Đăng nhập CRM', children: customer.login
+        ? `${customer.login.username} · ${customer.login.enabled ? 'Đang hoạt động' : 'Đã khóa'}` : 'Chưa cấp tài khoản' },
+      { key: 'mode', label: 'Gói viết', children: customer.key_mode === 'service' ? (customer.login ? 'Tín dụng hoặc API key riêng' : 'Key dịch vụ') : 'Key riêng' },
       { key: 'email', label: 'Email', children: customer.email || '—' },
       { key: 'phone', label: 'Điện thoại', children: customer.phone || '—' },
       { key: 'notes', label: 'Ghi chú', children: customer.notes || '—' },
@@ -75,6 +77,10 @@ function Profile({ customer }: { customer: Customer }) {
 }
 
 type CustomerDraft = Omit<Customer, 'id' | 'website_count' | 'article_count' | 'active_from' | 'active_until'> & {
+  personal?: boolean;
+  login_enabled?: boolean;
+  login_username?: string;
+  login_password?: string;
   active_from?: dayjs.Dayjs | null;
   active_until?: dayjs.Dayjs | null;
 };
@@ -88,6 +94,8 @@ export function Customers({ query }: { query: URLSearchParams }) {
   const [editing, setEditing] = useState<Customer | 'new' | null>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<CustomerDraft>();
+  const hasLogin = Boolean(editing && editing !== 'new' && editing.login);
+  const personal = Form.useWatch('personal', form) || hasLogin;
   const mode = Form.useWatch('key_mode', form);
   const selectedModels = Form.useWatch('allowed_models', form) ?? [];
   const catalog = useResource<{ data: CatalogProvider[] }>(editing && mode === 'service' ? '/providers' : null);
@@ -116,6 +124,9 @@ export function Customers({ query }: { query: URLSearchParams }) {
     if (customer === 'new') form.setFieldsValue({ key_mode: 'own' });
     else form.setFieldsValue({
       ...customer,
+      personal: Boolean(customer.login), login_enabled: customer.login?.enabled,
+      login_username: customer.login?.username,
+      daily_limit: customer.login && customer.daily_limit === customer.monthly_limit ? null : customer.daily_limit,
       active_from: customer.active_from ? displayVietnamTime(customer.active_from) : null,
       active_until: customer.active_until ? displayVietnamTime(customer.active_until) : null,
     });
@@ -127,6 +138,10 @@ export function Customers({ query }: { query: URLSearchParams }) {
     const service = values.key_mode === 'service';
     const body = {
       name: values.name.trim(),
+      ...(personal ? { login: {
+        ...(hasLogin ? { enabled: values.login_enabled } : { username: values.login_username }),
+        ...(values.login_password ? { password: values.login_password } : {}),
+      } } : {}),
       email: values.email || null,
       phone: values.phone || null,
       notes: values.notes || null,
@@ -142,6 +157,7 @@ export function Customers({ query }: { query: URLSearchParams }) {
       const saved = await mutate<Customer>(editing === 'new' ? '/customers' : `/customers/${editing.id}`, editing === 'new' ? 'POST' : 'PATCH', body);
       customers.reload();
       details.reload();
+      form.resetFields();
       setEditing(null);
       setSelectedId(saved.id);
       message.success(editing === 'new' ? 'Đã thêm khách hàng.' : 'Đã cập nhật khách hàng.');
@@ -155,7 +171,7 @@ export function Customers({ query }: { query: URLSearchParams }) {
   function removeCustomer(customer: Customer) {
     modal.confirm({
       title: `Xóa khách hàng ${customer.name}?`,
-      content: 'Khách hàng chỉ xóa được khi chưa có website hoặc yêu cầu viết.',
+      content: 'Khách hàng chỉ xóa được khi chưa có website hoặc yêu cầu viết. Tài khoản đăng nhập đi kèm cũng sẽ bị xóa.',
       okText: 'Xóa khách hàng', cancelText: 'Hủy', okButtonProps: { danger: true },
       async onOk() {
         try {
@@ -178,11 +194,11 @@ export function Customers({ query }: { query: URLSearchParams }) {
         columns={[
           { title: 'Khách hàng', key: 'name', render: (_, row) => <button className="table-link contact-name" onClick={() => setSelectedId(row.id)}>
             <span className="record-avatar" aria-hidden="true">{initials(row.name)}</span>
-            <span><strong>{row.name}</strong>
+            <span><strong>{row.name}</strong>{row.login && <small>{row.login.username} · {row.login.enabled ? 'Cá nhân' : 'Đã khóa'}</small>}
               {(row.email || row.phone) ? <small>{row.email || row.phone}</small> : !screens.md && <small>{number.format(row.website_count)} website · {number.format(row.article_count)} bài</small>}
             </span>
           </button> },
-          { title: 'Gói viết bài', dataIndex: 'key_mode', width: screens.md ? undefined : 105, render: (value) => <span className={'record-pill ' + (value === 'service' ? 'is-service' : '')}>{value === 'service' ? 'Key dịch vụ' : 'Key riêng'}</span> },
+          { title: 'Gói viết bài', dataIndex: 'key_mode', width: screens.md ? undefined : 105, render: (value, row) => <span className={'record-pill ' + (value === 'service' ? 'is-service' : '')}>{value === 'service' ? row.login ? `${number.format(row.monthly_limit ?? 0)} bài/tháng` : 'Key dịch vụ' : 'Key riêng'}</span> },
           { title: 'Website', dataIndex: 'website_count', responsive: ['md'], align: 'right', render: (value) => number.format(value) },
           { title: 'Bài đã viết', dataIndex: 'article_count', responsive: ['md'], align: 'right', render: (value) => number.format(value) },
           { title: '', key: 'actions', width: 104, responsive: ['md'], align: 'right', render: (_, row) => <Space size={2}><Button type="text" icon={<EditOutlined />} title={'Chỉnh sửa ' + row.name} aria-label={'Chỉnh sửa ' + row.name} onClick={() => open(row)} /><Button type="text" danger icon={<DeleteOutlined />} title={'Xóa ' + row.name} aria-label={'Xóa ' + row.name} onClick={() => removeCustomer(row)} /></Space> },
@@ -195,19 +211,38 @@ export function Customers({ query }: { query: URLSearchParams }) {
       {!selected && !details.error && (details.loading ? <p className="muted">Đang tải hồ sơ…</p> : <EmptyState description="Không tìm thấy khách hàng" />)}
       {selected && <Profile key={selected.id} customer={selected} />}
     </Drawer>
-    <Modal title={editing === 'new' ? 'Thêm khách hàng' : 'Chỉnh sửa khách hàng'} open={Boolean(editing)} onCancel={() => setEditing(null)}
+    <Modal className="customer-edit" title={editing === 'new' ? 'Thêm khách hàng' : 'Chỉnh sửa khách hàng'} open={Boolean(editing)} onCancel={() => { form.resetFields(); setEditing(null); }} width={590}
       onOk={() => form.submit()} okText="Lưu khách hàng" confirmLoading={saving} forceRender>
       <Form form={form} layout="vertical" onFinish={save}>
         <Form.Item name="name" label="Tên khách hàng" rules={[{ required: true, whitespace: true, message: 'Nhập tên khách hàng.' }]}><Input /></Form.Item>
         <div className="form-grid">
-          <Form.Item name="email" label="Email" rules={[{ type: 'email', message: 'Email không hợp lệ.' }]}><Input /></Form.Item>
+          <Form.Item name="email" label="Email" rules={[{ required: Boolean(personal && !hasLogin), message: 'Nhập email để nhận OTP.' }, { type: 'email', message: 'Email không hợp lệ.' }]}><Input /></Form.Item>
           <Form.Item name="phone" label="Điện thoại"><Input /></Form.Item>
         </div>
-        <Form.Item name="key_mode" label="Gói viết bài" rules={[{ required: true }]}><Select options={[{ value: 'own', label: 'Dùng key riêng' }, { value: 'service', label: 'Dùng key dịch vụ' }]} /></Form.Item>
+        {hasLogin
+          ? <Form.Item name="login_enabled" valuePropName="checked" extra="Bỏ chọn để khóa đăng nhập và thu hồi phiên CRM. Khách hàng tự đổi email nhận OTP trong Tài khoản.">
+            <Checkbox>Cho phép đăng nhập CRM</Checkbox>
+          </Form.Item>
+          : <Form.Item name="personal" valuePropName="checked" extra={personal ? 'Xác nhận email trên thuộc về khách hàng trước khi cấp tài khoản nhận OTP.' : undefined}>
+            <Checkbox>Cấp tài khoản CRM cá nhân</Checkbox>
+          </Form.Item>}
+        {personal && <div className="form-grid">
+          <Form.Item name="login_username" label="Tên đăng nhập" preserve={false} rules={[{ required: true, pattern: /^[\w.@-]{3,100}$/, message: 'Dùng 3–100 chữ cái không dấu, số hoặc . @ _ -' }]}>
+            <Input autoComplete="off" disabled={hasLogin} maxLength={100} />
+          </Form.Item>
+          <Form.Item name="login_password" label={hasLogin ? 'Đặt lại mật khẩu' : 'Mật khẩu ban đầu'} preserve={false}
+            rules={[{ required: !hasLogin, min: 12, max: 256, message: 'Nhập mật khẩu từ 12 đến 256 ký tự.' }]}>
+            <Input.Password autoComplete="new-password" placeholder={hasLogin ? 'Để trống để giữ nguyên' : 'Tối thiểu 12 ký tự'} maxLength={256} />
+          </Form.Item>
+        </div>}
+        <Form.Item name="key_mode" label="Gói viết bài" rules={[{ required: true }]}><Select options={[
+          { value: 'own', label: personal ? 'Chỉ dùng API key riêng' : 'Dùng key riêng' },
+          { value: 'service', label: personal ? 'Cấp tín dụng tháng và cho phép dùng API key riêng' : 'Dùng key dịch vụ' },
+        ]} /></Form.Item>
         {mode === 'service' && <>
           <div className="form-grid">
-            <Form.Item name="daily_limit" label="Số bài/ngày" rules={[{ required: true, message: 'Nhập giới hạn theo ngày.' }]}><InputNumber min={0} precision={0} /></Form.Item>
-            <Form.Item name="monthly_limit" label="Số bài/tháng" rules={[{ required: true, message: 'Nhập giới hạn theo tháng.' }]}><InputNumber min={0} precision={0} /></Form.Item>
+            <Form.Item name="monthly_limit" label={personal ? 'Tín dụng (số bài/tháng)' : 'Số bài/tháng'} rules={[{ required: true, message: 'Nhập giới hạn theo tháng.' }]}><InputNumber min={0} max={1000000} precision={0} /></Form.Item>
+            <Form.Item name="daily_limit" label="Số bài/ngày" rules={[{ required: !personal, message: 'Nhập giới hạn theo ngày.' }]}><InputNumber min={0} max={1000000} precision={0} placeholder={personal ? 'Mặc định bằng hạn mức tháng' : undefined} /></Form.Item>
           </div>
           <ResourceError error={catalog.error} onRetry={catalog.reload} />
           <Form.Item name="allowed_models" label="Model được phép" rules={[{ required: true, message: 'Chọn ít nhất một model.' }]}>

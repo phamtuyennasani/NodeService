@@ -16,7 +16,8 @@ export type Partner = {
   updated_at: Date
 }
 export type AccountAccess = {
-  role: 'root' | 'provider'
+  role: 'root' | 'provider' | 'customer'
+  customer_id?: string
   partner: { id: string, name: string } | null
 }
 const partnerIdSchema = z.uuid()
@@ -45,12 +46,22 @@ export function partnerConfig(config: Config): Config {
 export async function accountAccess(root: Database, user: Record<string, any>): Promise<AccountAccess> {
   if (user.enabled === false) throw new ApiError(403, 'account_disabled', 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.')
   if (user.role === 'root' || user.role === undefined) return { role: 'root', partner: null }
-  if (user.role !== 'provider' || !partnerIdSchema.safeParse(user.partner_id).success) {
+  const personal = user.role === 'customer'
+  const needsPartner = !personal || user.partner_id != null
+  if ((!personal && user.role !== 'provider') || (needsPartner && !partnerIdSchema.safeParse(user.partner_id).success)
+    || (personal && !partnerIdSchema.safeParse(user.customer_id).success)) {
     throw new ApiError(403, 'account_access_denied', 'Tài khoản chưa được cấp quyền truy cập CRM.')
   }
-  const partner = await collection<Partner>(root, 'partners').findOne({ _id: user.partner_id, enabled: true })
-  if (!partner) throw new ApiError(403, 'partner_disabled', 'Nhóm đối tác đã bị khóa. Vui lòng liên hệ quản trị viên.')
-  return { role: 'provider', partner: { id: partner._id, name: partner.name } }
+  const group = needsPartner ? await collection<Partner>(root, 'partners').findOne({ _id: user.partner_id, enabled: true }) : null
+  if (needsPartner && !group) throw new ApiError(403, 'partner_disabled', 'Nhóm đối tác đã bị khóa. Vui lòng liên hệ quản trị viên.')
+  const partner = group ? { id: group._id, name: group.name } : null
+  if (!personal) return { role: 'provider', partner }
+  const db = partner ? partnerDatabase(root, partner.id) : root
+  const linked = await collection(db, 'customers').findOne({
+    _id: user.customer_id, 'login.user_id': user._id, 'login.enabled': true,
+  }, { projection: { _id: 1 } })
+  if (!linked) throw new ApiError(403, 'account_access_denied', 'Tài khoản không còn liên kết với khách hàng.')
+  return { role: 'customer', partner, customer_id: user.customer_id }
 }
 
 type RequestScope = { database: Database, config: Config, accountDatabase: Database }
@@ -93,7 +104,8 @@ export function createWorkspaceAccess(root: Database, base: Config) {
       const query = new URL(request.raw.url!, 'http://crm.local').searchParams
       const requested = query.get('workspace')
       if (query.getAll('workspace').length > 1) throw new ApiError(400, 'invalid_workspace', 'Chỉ chọn một nhóm quản lý.')
-      if (access.role === 'provider' && requested && requested !== access.partner!.id) {
+      if ((access.role === 'customer' && requested !== null) ||
+        (access.role === 'provider' && requested && requested !== access.partner!.id)) {
         throw new ApiError(403, 'workspace_forbidden', 'Bạn chỉ được quản lý nhóm đối tác của mình.')
       }
       const id = requested && requested !== 'root' ? partnerIdSchema.parse(requested) : access.partner?.id

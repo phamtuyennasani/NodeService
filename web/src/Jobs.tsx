@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, DatePicker, Descriptions, Drawer, Form, Grid, Input, InputNumber, Modal, Popconfirm, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, App, Button, DatePicker, Descriptions, Drawer, Form, Grid, Input, Modal, Popconfirm, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from 'antd';
 import { ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined, ControlOutlined, DeleteOutlined, FilePdfOutlined, MinusCircleOutlined, ReloadOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { Decimal } from 'decimal.js';
@@ -7,6 +7,7 @@ import { mutate, useCatalog, useResource, useSearchValue, withQuery } from './ap
 import { useLiveJobs } from './job-events';
 import { compactId, CursorPagination, datetime, EmptyState, go, jobId, JobStatus, PageHeading, Panel, ResourceError, Status, submitVietnamTime, vnd } from './shared';
 import type { ArticleGroup, Attempt, Collection, Delivery, Job, JobDetails } from './types';
+import { WritingFields, OwnKeyFields } from './WritingFields';
 import { DateTimeField } from './DateTimeField';
 import { sanitizeArticleHtml } from './article-html';
 import { downloadJobPdf, hasJobPdfContent } from './job-pdf';
@@ -18,8 +19,6 @@ const deliveryStatuses = [['pending', 'Chờ giao'], ['sending', 'Đang giao'], 
 const nextDeliveryAttempt = (delivery: Pick<Delivery, 'status' | 'next_attempt_at'>) => datetime(delivery.status === 'pending' ? delivery.next_attempt_at : null);
 const modeLabels: Record<string, string> = { schedule: 'Lên lịch', scheduled: 'Lên lịch', preview: 'Viết bài ngay', immediate: 'Viết bài ngay', widget: 'Widget', rewrite: 'Viết lại' };
 const eventLabels: Record<string, string> = { 'article.ready': 'Bài đã viết', 'article.failed': 'Viết lỗi' };
-const toneOptions = ['Thân thiện', 'Chuyên nghiệp', 'Tư vấn', 'Thuyết phục', 'Trang trọng', 'Hài hước'].map(value => ({ value, label: value }));
-const styleOptions = ['Hướng dẫn', 'SEO', 'Chuyên gia', 'Kể chuyện', 'Danh sách', 'Tin tức'].map(value => ({ value, label: value }));
 const attemptStageLabels = { outline: 'Lập dàn ý', draft: 'Viết nội dung', seo_repair: 'Chỉnh sửa SEO' };
 
 type LiveJob = { job: JobDetails; requestedAt: number };
@@ -215,14 +214,12 @@ export function ScheduleModal({ open, onClose, onCreated, immediate = false, pre
       <Form.Item name="website_id" label="Website nhận bài" rules={[{ required: true, message: 'Chọn website.' }]}><Select showSearch {...websites.searchConfig} loading={websites.loading} options={websites.options} disabled={!customerId} placeholder="Chọn website" /></Form.Item>
       {ownKey && <>
         <Alert type="info" showIcon title="Kết nối OpenAI Compatible" description="Nhập Base URL, API key và mã model của website. Không cần thêm nhà cung cấp hoặc model vào danh mục CRM." />
-        <Form.Item name="base_url" label="Base URL" preserve={false} rules={[{ required: true, whitespace: true, message: 'Nhập Base URL của API.' }, { type: 'url', message: 'Nhập URL hợp lệ.' }, { pattern: /^https:\/\//i, message: 'Base URL phải dùng HTTPS.' }]} extra="URL gốc của API, ví dụ https://api.example.com/v1; không nhập /chat/completions."><Input type="url" maxLength={500} autoComplete="off" placeholder="https://api.example.com/v1" /></Form.Item>
-        <Form.Item name="keyAI" label="API key riêng" preserve={false} rules={[{ required: true, whitespace: true, message: 'Nhập API key riêng.' }]}><Input.Password maxLength={2048} autoComplete="new-password" placeholder="Nhập API key của website" /></Form.Item>
+        <OwnKeyFields />
       </>}
       <Form.Item name="model" label="Model AI" rules={ownKey ? [{ required: true, whitespace: true, message: 'Nhập mã model AI.' }, { pattern: /^[^\s\x00-\x1f\x7f]+$/, max: 160, transform: (value: string) => value?.trim(), message: 'Mã model tối đa 160 ký tự, không chứa khoảng trắng hoặc ký tự điều khiển.' }] : [{ required: true, message: 'Chọn model AI.' }]}>{ownKey ? <Input maxLength={160} autoComplete="off" placeholder="Mã model API của website" /> : <Select showSearch optionFilterProp="label" loading={providers.loading} options={models} placeholder="Chọn model" />}</Form.Item>
-      <div className="schedule-form-grid"><Form.Item name="keyword" label="Từ khóa" rules={[{ required: true, message: 'Nhập từ khóa.' }]}><Input placeholder="Ví dụ: dịch vụ thiết kế website" /></Form.Item><Form.Item name="length" label="Độ dài (600–2500 từ)" rules={[{ required: true, message: 'Nhập từ 600 đến 2500 từ.' }, { type: 'integer', min: 600, max: 2500, message: 'Độ dài phải là số nguyên từ 600 đến 2500 từ.' }]}><InputNumber step={1} changeOnBlur={false} style={{ width: '100%' }} /></Form.Item><Form.Item name="tone" label="Giọng văn" rules={[{ required: true, message: 'Chọn giọng văn.' }]}><Select options={toneOptions} placeholder="Chọn giọng văn" /></Form.Item><Form.Item name="style" label="Phong cách" rules={[{ required: true, message: 'Chọn phong cách.' }]}><Select options={styleOptions} placeholder="Chọn phong cách" /></Form.Item></div>
-      {!immediate && <Form.Item name="scheduled_at" label="Thời gian viết (giờ Việt Nam)" rules={[{ required: true, message: 'Chọn thời gian viết.' }]}><DateTimeField seconds /></Form.Item>}
-      <Form.Item name="use_research" valuePropName="checked"><Checkbox>Sử dụng dữ liệu tìm kiếm để hỗ trợ viết bài</Checkbox></Form.Item>
-      <Form.Item name="instructions" label="Hướng dẫn thêm"><Input.TextArea rows={4} maxLength={4000} showCount placeholder="Yêu cầu bổ sung cho bài viết" /></Form.Item>
+      <WritingFields>
+        {!immediate && <Form.Item name="scheduled_at" label="Thời gian viết (giờ Việt Nam)" rules={[{ required: true, message: 'Chọn thời gian viết.' }]}><DateTimeField seconds /></Form.Item>}
+      </WritingFields>
     </Form>
   </Modal>;
 }

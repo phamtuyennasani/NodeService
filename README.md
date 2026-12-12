@@ -101,9 +101,29 @@ Các tiến trình `api`, `writer`, `webhook` đều có thể dọn dẹp với
 
 Xóa bài đã hoàn tất không hoàn lại lượt viết đã dùng trong kỳ. Xóa yêu cầu còn chờ sẽ giải phóng lượt giữ tương ứng.
 
+## Tài khoản khách hàng cá nhân
+
+### Cấp tài khoản và tín dụng
+
+1. Root hoặc đối tác vào **Khách hàng → Thêm khách hàng**. Với khách có sẵn, mở **Chỉnh sửa**. Xác nhận địa chỉ email đúng chủ sở hữu trước khi đánh dấu **Cấp tài khoản CRM cá nhân**, nhập tên đăng nhập và mật khẩu ban đầu từ 12 đến 256 ký tự. Tên đăng nhập và email nhận OTP phải duy nhất trong toàn CRM.
+2. Trong **Gói viết bài**, chọn **Chỉ dùng API key riêng** hoặc **Cấp tín dụng tháng và cho phép dùng API key riêng**. Khi cấp tín dụng, nhập số bài/tháng và chọn ít nhất một model đã bật. Quản trị viên cần cấu hình key dịch vụ của model trong **Nhà cung cấp AI** của cùng nhóm. Để trống số bài/ngày để khách có thể dùng toàn bộ số còn lại trong tháng. Có thể giới hạn thêm độ dài và thời gian hiệu lực.
+3. Lưu hồ sơ và chuyển thông tin đăng nhập cho khách qua kênh riêng. Khách đăng nhập cùng địa chỉ CRM, xác minh OTP trên thiết bị mới rồi đổi mật khẩu trong menu tài khoản. Hệ thống cần SMTP của nhóm hoặc SMTP mặc định của root.
+4. Khi sửa hồ sơ, bỏ chọn **Cho phép đăng nhập CRM** để khóa tài khoản hoặc nhập mật khẩu mới để đặt lại. Hai thao tác này thu hồi phiên và thiết bị tin cậy. Khóa đăng nhập chỉ ngăn truy cập CRM. Các lịch đã tạo và token website vẫn có hiệu lực. Nếu muốn ngừng các lịch hoặc kết nối, hãy hủy lịch hoặc thu hồi token tương ứng. Khách tự đổi email nhận OTP trong **Tài khoản**. Sửa email liên hệ trong hồ sơ khách hàng sẽ giữ nguyên email đăng nhập.
+
+Vai trò `customer` chỉ được phép dùng các chức năng cá nhân trong nhóm đã cấp tài khoản. Hồ sơ cũ không tự có quyền đăng nhập. Tạo tài khoản cho hồ sơ cũ sẽ cho phép khách quản lý cả website và xem các bài hiện có của hồ sơ đó. Khi quản trị viên chuyển quyền sở hữu một website chưa có lịch sử qua API, hệ thống thu hồi các khóa cũ. Chủ mới cần thiết lập lại kết nối.
+
+### Viết và hẹn đăng
+
+- Vào **Website → Thêm website** để nhập tên và tên miền. Để nhận bài theo lịch, cấu hình URL HTTPS, mở **Kết nối API → Cấp khóa webhook** và cài khóa vào backend của website. Khóa chỉ hiển thị khi cấp. Xem [cách nhận và xác nhận bài](#nhận-webhook-trong-laravel). Website chỉ nhận webhook không cần cấp token gọi API.
+- Vào **API key riêng** để lưu Base URL, API key và mã model OpenAI Compatible dùng chung cho các website của mình. CRM mã hóa key cùng địa chỉ kết nối, không trả key đã lưu cho trình duyệt. Khi thay hoặc xóa kết nối, các yêu cầu đã nhận vẫn dùng bản mã hóa lúc tạo. Key nhập theo từng bài chỉ dùng cho yêu cầu đó.
+- Trong **Bài viết & lịch đăng**, chọn **Viết bài ngay** để lấy nội dung trong CRM hoặc **Lên lịch đăng** để gửi về website. Chọn **Tín dụng**, **Key đã lưu** hoặc **Nhập key riêng** tùy tài khoản. Hết tín dụng thì khách vẫn có thể chọn key riêng. CRM không tự đổi nguồn thanh toán.
+- Một bài dùng tín dụng giữ một lượt khi tạo yêu cầu, tính theo tháng và ngày hẹn ở Việt Nam (UTC+7). Viết thành công sẽ dùng lượt đó. Hủy trước khi viết hoặc lỗi viết cuối cùng sẽ trả lượt. Lỗi giao bài không hoàn lại lượt viết. Dùng key riêng không trừ tín dụng.
+- Với **Lên lịch đăng**, worker có thể bắt đầu chuẩn bị bài trước tối đa 15 phút và chỉ giao bài từ giờ đã chọn. Nếu bài chưa xong, CRM gửi khi hoàn tất. Mở chi tiết để hủy lịch. Sau khi bắt đầu viết, có thể hủy việc giao trước lần gửi đầu tiên, bài viết thành công vẫn tính lượt. Các lịch viết cũ của quản trị viên và API website tiếp tục bắt đầu viết vào giờ hẹn.
+- Website quyết định việc xuất bản. Trạng thái **Đã giao** xác nhận website đã lưu bài và trả mã bài. Nếu website chỉ hỗ trợ bản nháp, bài vẫn chờ duyệt ở đó.
+
 ## Tài khoản đối tác
 
-CRM có hai vai trò. **Root** cấp tài khoản và quản lý các nhóm đối tác. **Provider** là tài khoản quản trị của một nhóm đối tác, có khách hàng, website, hạn mức, bài viết, lịch giao và báo cáo riêng. Mục **Nhà cung cấp AI** tiếp tục dùng để cấu hình các dịch vụ AI trong nhóm đang quản lý.
+CRM có ba vai trò. **Khách hàng cá nhân** quản lý các website, kết nối AI và bài viết của chính mình. **Root** cấp tài khoản và quản lý các nhóm đối tác. **Provider** là tài khoản quản trị của một nhóm đối tác, có khách hàng, website, hạn mức, bài viết, lịch giao và báo cáo riêng. Mục **Nhà cung cấp AI** tiếp tục dùng để cấu hình các dịch vụ AI trong nhóm đang quản lý.
 
 1. Root vào **Hệ thống → Đối tác → Thêm đối tác**, nhập tên nhóm, tên đăng nhập, email nhận OTP và mật khẩu ban đầu từ 12 ký tự. Root cần xác nhận đúng email của đối tác trước khi cấp tài khoản.
 2. Đối tác đăng nhập tại cùng địa chỉ CRM bằng tài khoản được cấp và OTP gửi tới email đó. CRM tự đưa tài khoản vào nhóm của mình.
@@ -175,7 +195,7 @@ Mẫu dữ liệu tạo lịch cho khách dùng gói dịch vụ
 
 `use_research` là tùy chọn boolean trong payload tạo yêu cầu và dời lịch. Khi tạo mới, bỏ qua trường này sẽ dùng `true`. Khi sửa hoặc dời lịch, bỏ qua trường này sẽ giữ lựa chọn hiện tại. Yêu cầu viết lại kế thừa lựa chọn của bài nguồn.
 
-Với key riêng, website cấu hình **Base URL, API key, Model** trong quản trị Laravel. Backend gửi `base_url`, `api_key` và `model`; CRM luôn dùng chuẩn **OpenAI Compatible**, không cần tạo provider/model trong CRM. Base URL HTTPS công khai dài tối đa 500 ký tự, ví dụ `https://api.example.com/v1`, không có tài khoản/query/fragment và không thêm `/chat/completions`. Model là mã API thực tế của nhà cung cấp. Trường `keyAI` cũ vẫn được hỗ trợ thay `api_key`, nhưng yêu cầu mới vẫn cần Base URL. CRM không lưu kết nối riêng trong hồ sơ khách hàng/nhà cung cấp và không tính chi phí các lượt gọi này. Để worker chạy bất đồng bộ và theo lịch, endpoint và key được mã hóa cùng nhau trong `jobs.encrypted_key` cho đến khi job kết thúc hoặc bị hủy. Sửa lịch giữ kết nối cũ nếu không gửi thay đổi; đổi Base URL phải nhập lại key. Job cũ đã xếp hàng trước nâng cấp vẫn được worker xử lý theo cấu hình cũ.
+Với key riêng, website cấu hình **Base URL, API key, Model** trong quản trị Laravel. Backend gửi `base_url`, `api_key` và `model`; CRM luôn dùng chuẩn **OpenAI Compatible**, không cần tạo provider/model trong CRM. Base URL HTTPS công khai dài tối đa 500 ký tự, ví dụ `https://api.example.com/v1`, không có tài khoản/query/fragment và không thêm `/chat/completions`. Model là mã API thực tế của nhà cung cấp. Trường `keyAI` cũ vẫn được hỗ trợ thay `api_key`, nhưng yêu cầu mới vẫn cần Base URL. Kết nối gửi qua API website chỉ dùng theo từng yêu cầu và không tính chi phí dịch vụ. Tài khoản cá nhân có thể lưu riêng một kết nối trong CRM. API website không đọc hoặc sử dụng được kết nối đã lưu này. Để worker chạy bất đồng bộ và theo lịch, endpoint và key được mã hóa cùng nhau trong `jobs.encrypted_key` cho đến khi job kết thúc hoặc bị hủy. Sửa lịch giữ kết nối cũ nếu không gửi thay đổi; đổi Base URL phải nhập lại key. Job cũ đã xếp hàng trước nâng cấp vẫn được worker xử lý theo cấu hình cũ.
 
 Với key dịch vụ, đặt đơn giá theo **VND trên một triệu token** và chọn mốc hiệu lực trong CRM. Dịch vụ giữ đơn giá VND đã nhập và dùng tỷ giá trong **Cài đặt** tại thời điểm lưu để quy đổi sang USD phục vụ tính chi phí; các phiên bản giá cũ giữ nguyên tỷ giá đã ghi. Giá đồng bộ từ nhà cung cấp được quy đổi theo tỷ giá đang cấu hình. Khi xAI trả chi phí theo request, dịch vụ ghi nhận chi phí đó. Nếu thiếu usage hoặc biểu giá, chi phí chưa xác định và không được coi là miễn phí; hệ thống không tạo cảnh báo hoặc quy trình đối soát.
 
@@ -213,7 +233,12 @@ abort_unless(hash_equals($expected, (string) $request->header('X-Signature')), 4
 $body = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
 ```
 
-Với `article.ready`, body là mảng bài viết. Dùng `X-Client-Request-Id` để tìm yêu cầu Laravel đã ghi khi lên lịch. Trong một giao dịch, khóa bản ghi yêu cầu, kiểm tra `X-Job-Id`, lưu bản nháp và mã bài. Sau khi giao dịch lưu thành công, trả HTTP 2xx với JSON:
+Với `article.ready`, body là mảng bài viết. Sau khi xác minh chữ ký, xử lý theo nguồn lịch.
+
+- Với lịch do website tạo, dùng `X-Client-Request-Id` để tìm yêu cầu Laravel đã ghi. Trong một giao dịch, khóa bản ghi yêu cầu, kiểm tra `X-Job-Id`, lưu bản nháp và mã bài.
+- Với lịch đăng do khách tạo trong CRM, website có thể chưa có bản ghi yêu cầu. Dùng `X-Job-Id` làm khóa duy nhất cho từng website. Bài nhận được có thêm `PublishAt` ở trong đối tượng bài, ví dụ `$body[0]['PublishAt']` có giá trị `2027-03-22T02:00:00.000Z` cho lịch 9h sáng giờ Việt Nam. Trường này nằm trong nội dung đã ký. Chỉ xuất bản khi website cho phép, đã tới thời điểm này và đáp ứng các điều kiện biên tập tại website. Nếu thiếu trường này hoặc chưa cho phép tự đăng, lưu bản nháp. Khi gửi lại cùng mã công việc, trả về mã bài đã lưu để tránh đăng trùng.
+
+Sau khi giao dịch lưu thành công, trả HTTP 2xx với JSON sau.
 
 ```json
 {"success": true, "id_post": 123}
@@ -345,7 +370,7 @@ npx playwright install chromium --only-shell
 npm test
 ```
 
-Kiểm thử thường dùng dữ liệu MongoDB giả lập, phản hồi AI giả lập và trình duyệt Chromium. Bộ kiểm thử phân quyền đối tác có thêm kiểm tra trên MongoDB thật, bật bằng `CRM_TEST_MONGODB_URI` trỏ tới replica set hoặc cluster dành cho kiểm thử. Chạy `node --env-file-if-exists=.env --import tsx --test test/partners.test.ts` khi biến này đã được đặt trong môi trường. Bộ kiểm thử tạo database tạm `crm_partner_test_*` cùng database đối tác tương ứng và dọn chúng sau khi chạy, không gọi dịch vụ AI hay gửi email thật. Các kiểm tra còn lại xác nhận đăng nhập/OTP, thu hồi phiên, chuyển nhóm trên trình duyệt, cách ly sự kiện và vòng đời worker.
+Kiểm thử thường dùng dữ liệu MongoDB giả lập, phản hồi AI giả lập và trình duyệt Chromium. Bộ kiểm thử phân quyền và tài khoản cá nhân có thêm kiểm tra trên MongoDB thật, bật bằng `CRM_TEST_MONGODB_URI` trỏ tới replica set hoặc cluster dành cho kiểm thử. Chạy `node --env-file-if-exists=.env --import tsx --test test/partners.test.ts test/crm-personal-ui.test.ts` khi biến này đã được đặt trong môi trường. Bộ kiểm thử tạo database tạm `crm_partner_test_*`, `crm_personal_test_*` cùng database đối tác tương ứng và dọn chúng sau khi chạy, không gọi dịch vụ AI hay gửi email thật. Các kiểm tra còn lại xác nhận đăng nhập/OTP, thu hồi phiên, chuyển nhóm trên trình duyệt, cách ly sự kiện và vòng đời worker.
 
 
 

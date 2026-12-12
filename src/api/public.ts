@@ -24,8 +24,16 @@ import { languageConfigSchema, languageMetadata, languageSummary, localeSchema, 
 import { articleIdentity, articleIdentityFields, resolveArticleIdentity, type ArticleIdentity } from '../article-group.js'
 import { loadKeywordBrief, type KeywordSelection, type KeywordBrief } from '../keywords/brief.js'
 
-export interface Site extends SiteSecurity { customer_id: string; webhook_url: string | null; webhook_secret: string | null; widget_origin?: string; widget_domain?: string }
-interface JobDoc { keyword_brief?: KeywordBrief }
+export interface Site extends SiteSecurity {
+  customer_id: string
+  webhook_url: string | null
+  webhook_secret: string | null
+  widget_origin?: string
+  widget_domain?: string
+  /** Server-only options from the authenticated personal CRM session. */
+  personal?: { owner: string, savedConnection?: string, publish: boolean }
+}
+interface JobDoc { keyword_brief?: KeywordBrief, publish_at?: Date }
 interface CustomerDoc extends Package { _id: string; name: string; email: string | null; phone: string | null; notes: string | null; updated_at: Date; created_at: Date }
 interface JobDoc extends LanguageWriting, ArticleIdentity { _id: string; site_id: string; customer_id: string; client_request_id: string; request_hash: string; mode: 'scheduled' | 'preview' | 'rewrite'; widget_origin?: string; source_article_id: string | null; retry_of_job_id: string | null; version: number; provider: Provider; model: string; keyword: string; tone: string; style: string; length: number; instructions: string | null; use_research?: boolean; exclude_content_ids?: string[]; key_mode: 'own' | 'service'; encrypted_key: string | null; status: string; writing_stage?: WritingStage | null; scheduled_at: Date | null; available_at: Date; attempt_count: number; lease_token: string | null; lease_expires_at: Date | null; started_at: Date | null; completed_at: Date | null; result: unknown[] | null; seo_report?: SeoReport | null; seo_repair_status?: 'not_needed' | 'applied' | 'kept_draft' | 'skipped' | null; error_code: string | null; error_message: string | null; created_at: Date; updated_at: Date }
 
@@ -133,11 +141,22 @@ async function providerFor(source: TransactionContext, writing: Writing, custome
 
 function summary(job: JobDoc) { return { ...languageSummary(job), ...articleIdentity(job), job_id: job._id, status: job.status, scheduled_at: job.scheduled_at, version: job.version, source_article_id: job.source_article_id, retry_of_job_id: job.retry_of_job_id ?? null, use_research: job.use_research ?? true } }
 
+// A publish request can start up to 15 minutes early. The quota period
+// and the earliest allowed webhook delivery both follow the requested time.
+function writingTime(when: Date, publish: boolean, now: Date) {
+  return publish ? new Date(Math.max(now.getTime(), when.getTime() - 15 * 60_000)) : when
+}
+
 export async function createJob(db: Database, config: Config, site: Site, clientId: string, writing: Writing, mode: Mode, scheduled: string | undefined, sourceId?: string, retryOfJobId?: string, keywordSelection?: KeywordSelection) {
   try { validateWritingLanguage(writing, Boolean(sourceId)) }
   catch (error) { throw new ApiError(400, 'invalid_language_config', (error as Error).message) }
   const scheduledAt = scheduled ? new Date(scheduled) : null
-  const fingerprint = requestFingerprint({ writing, mode, scheduledAt, sourceId, retryOfJobId, ...(keywordSelection ? { keywordSelection } : {}) }, config)
+  const personal = site.personal
+  if (personal && personal.owner !== site.customer_id) throw notFound()
+  if (personal?.savedConnection && (writing.key_mode !== 'own' || writing.base_url || writing.api_key || writing.keyAI)) {
+    throw new ApiError(400, 'connection_conflict', 'Chỉ chọn một kết nối AI cá nhân.')
+  }
+  const fingerprint = requestFingerprint({ writing, mode, scheduledAt, sourceId, retryOfJobId, ...(personal ? { personal } : {}), ...(keywordSelection ? { keywordSelection } : {}) }, config)
   const created = await transaction(db, async client => {
     const session = sessionOf(client)
     const currentSite = await lockedSite(client, site)
@@ -163,8 +182,8 @@ export async function createJob(db: Database, config: Config, site: Site, client
     const now = new Date()
     if (scheduledAt && scheduledAt <= now) throw new ApiError(400, 'invalid_schedule_time', 'Giờ hẹn phải ở tương lai.')
     if (mode === 'scheduled' && (!currentSite.webhook_url || !currentSite.webhook_secret)) throw new ApiError(422, 'webhook_not_configured', 'Website cần URL và khóa ký webhook để nhận bài theo lịch viết.')
-    const availableAt = scheduledAt ?? now
-    assertPackage(pkg, availableAt, writing.model, writing.length)
+    const quotaTime = scheduledAt ?? now
+    assertPackage(pkg, quotaTime, writing.model, writing.length)
     const provider = await providerFor(client, writing, pkg)
     if (pkg.key_mode === 'service') {
       const settings = await collection<{ _id: Provider, base_url?: string | null, encrypted_api_key?: string | null }>(client, 'ai_providers').findOne({ _id: provider }, { session })
@@ -173,6 +192,16 @@ export async function createJob(db: Database, config: Config, site: Site, client
       if (keyState === 'unreadable') throw new ApiError(422, 'service_key_unreadable', 'Máy chủ không giải mã được API key đã lưu. Quản trị viên cần kiểm tra ENCRYPTION_KEY giữa API và worker hoặc lưu lại key tại Nhà cung cấp AI.')
       if (keyState === 'missing') throw new ApiError(422, 'service_key_unavailable', 'Nhà cung cấp này chưa được cấu hình key dịch vụ.')
     }
+    let encryptedKey: string | null
+    if (personal?.savedConnection) {
+      const saved = await collection(client, 'customers').findOne({
+        _id: personal.owner, 'personal_ai.id': personal.savedConnection, 'login.enabled': true,
+      }, { session, projection: { personal_ai: 1 } })
+      if (!saved?.personal_ai?.encrypted_key) throw new ApiError(409, 'connection_changed', 'API key đã thay đổi. Tải lại trang để chọn kết nối mới.')
+      // Copy the sealed endpoint/key pair. The browser never receives either the
+      // key or its ciphertext, and rotation does not redirect a scheduled job.
+      encryptedKey = saved.personal_ai.encrypted_key
+    } else encryptedKey = encryptedKeyFor(writing, pkg, config)
     const jobId = randomUUID()
     const keywordBrief = keywordSelection ? await loadKeywordBrief(client, site.id, customer.id, keywordSelection,
       writing.keyword, writing.locale ?? writing.languages?.source ?? 'vi') : undefined
@@ -184,10 +213,12 @@ export async function createJob(db: Database, config: Config, site: Site, client
       ...(keywordBrief ? { keyword_brief: keywordBrief } : {}),
       ...languageMetadata(writing),
       exclude_content_ids: [...new Set(writing.exclude_content_ids ?? [])],
-      key_mode: pkg.key_mode, encrypted_key: encryptedKeyFor(writing, pkg, config), status: mode === 'scheduled' ? 'scheduled' : 'queued', scheduled_at: scheduledAt, available_at: availableAt,
+      key_mode: pkg.key_mode, encrypted_key: encryptedKey, status: mode === 'scheduled' ? 'scheduled' : 'queued', scheduled_at: scheduledAt,
+      available_at: writingTime(quotaTime, Boolean(personal?.publish), now),
+      ...(personal?.publish && scheduledAt ? { publish_at: scheduledAt } : {}),
       attempt_count: 0, lease_token: null, lease_expires_at: null, started_at: null, completed_at: null, result: null, error_code: null, error_message: null, created_at: now, updated_at: now,
     }
-    await reserveQuota(client, pkg, job._id, availableAt)
+    await reserveQuota(client, pkg, job._id, quotaTime)
     await collection(client, 'jobs').insertOne(job, { session })
     return { result: summary(job), created: true, job }
   })
@@ -447,7 +478,8 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
         scheduled_at: when, model: writing.model, keyword: writing.keyword, tone: writing.tone,
         style: writing.style, length: writing.length, instructions: writing.instructions ?? null, use_research: writing.use_research,
         ...languageMetadata(writing), exclude_content_ids: [...new Set(writing.exclude_content_ids)],
-        provider, encrypted_key: encryptedKey, available_at: when,
+        provider, encrypted_key: encryptedKey, available_at: writingTime(when, Boolean(job.publish_at), new Date()),
+        ...(job.publish_at ? { publish_at: when } : {}),
         version: job.version + 1, updated_at: new Date(),
       }
       const saved = await collection(client, 'jobs').updateOne(

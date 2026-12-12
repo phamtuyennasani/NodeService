@@ -13,6 +13,7 @@ import { digest, hashPassword, verifyPassword } from '../src/security.js'
 import { DatabaseJobEvents, publishJobEvent } from '../src/job-events.js'
 import { partnerConfig, partnerDatabase } from '../src/workspaces.js'
 import { effectiveConfig } from '../src/runtime-settings.js'
+import { runWebhookOnce } from '../src/worker/delivery.js'
 import { runWriterOnce } from '../src/worker/writer.js'
 import { siteProofMessage } from '../src/site-proof.js'
 import { browserProofFixture } from './crm-proof-fixture.js'
@@ -53,6 +54,7 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     serviceKeys: { openai: 'fixture-root-key', anthropic: undefined, xai: undefined, 'openai-compatible': undefined },
     mail: { host: 'root-smtp.example.test', port: 465, secure: true, from: 'root@example.test', allowInsecureLocal: false },
   }
+  config.security.writeRequestsPerMinute = 180
   await migrate(root)
   await assertEncryptionContext(root, config, true)
   app = await buildApp(root, config, false)
@@ -233,9 +235,157 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     assert.equal((await publicApi(replacement, id, 'GET', '/v1/usage')).statusCode, 401)
     assert.equal((await publicApi(tokenB, siteB, 'GET', '/v1/usage')).statusCode, 200)
   })
+  let personal: Actor
+  await t.test('customer login works in its assigned group and cannot manage other sites, users, or accounts', async () => {
+    const fields = { name: 'Personal', email: 'personal@example.test', login: { username: 'personal', password },
+      key_mode: 'service', allowed_models: ['gpt-4.1'], monthly_limit: 1 }
+    const account = await ok(a, 'POST', '/customers', fields, 201)
+    assert.deepEqual(account.login, { username: 'personal', enabled: true })
+    assert.equal(account.daily_limit, 1)
+    assert.equal((await crm(a, 'POST', '/customers', fields)).statusCode, 409)
+    assert.equal(await collection(dbA, 'customers').countDocuments({ name: 'Personal' }), 1)
+    const user = await collection(root, 'users').findOne({ username: 'personal' })
+    assert.ok(await verifyPassword(password, user!.password_hash))
+    personal = await actor(user!._id)
+    const identity = await ok(personal, 'GET', '/session')
+    assert.equal(identity.customer_id, account.id)
+    assert.equal(identity.role, 'customer')
+    assert.equal(identity.partner.id, first.id)
+    for (const path of ['/partners', '/customers', '/providers', '/prices', '/dashboard', '/settings', '/jobs', '/jobs/events',
+      '/deliveries', '/websites?workspace=root', '/personal/plan?workspace=' + second.id]) {
+      assert.equal((await crm(personal, 'GET', path)).statusCode, 403, path)
+    }
+    assert.equal((await crm(personal, 'PATCH', '/customers/' + account.id, { monthly_limit: 100 })).statusCode, 403)
+    assert.equal((await crm(a, 'GET', '/personal/plan')).statusCode, 403)
+    assert.deepEqual((await ok(personal, 'GET', '/websites?id=' + siteA)).data, [])
+    for (const [method, suffix] of [['POST', '/token'], ['POST', '/webhook-secret'], ['DELETE', '/token'],
+      ['POST', '/content-catalog/check'], ['DELETE', ''], ['PATCH', '']] as const) {
+      const response = await crm(personal, method, '/websites/' + siteA + suffix, method === 'PATCH' ? { name: 'Edited' } : undefined)
+      assert.equal(response.statusCode, 404)
+    }
+    assert.equal((await crm(personal, 'PUT', '/websites/' + siteA + '/signing-key', { public_key: publicKey, expected_fingerprint: null })).statusCode, 404)
+    const website = { name: 'Personal site', domain: 'personal.example.com', webhook_url: 'https://personal.example.com/webhook' }
+    assert.equal((await crm(personal, 'POST', '/websites', { ...website, customer_id: customerA.id })).statusCode, 404)
+    const { id } = await ok(personal, 'POST', '/websites', website, 201)
+    assert.equal((await crm(personal, 'PATCH', '/websites/' + id, { customer_id: customerA.id })).statusCode, 404)
+    const sites = (await ok(personal, 'GET', '/websites')).data
+    assert.equal(sites.length, 1)
+    assert.equal(sites[0].customer_id, account.id)
+    const input = { website_id: id, key_mode: 'service', model: 'gpt-4.1', keyword: 'Hướng dẫn', style: 'SEO', tone: 'Bạn đọc', length: 900, use_research: false }
+    assert.equal((await crm(personal, 'POST', '/jobs', { ...input, website_id: siteA })).statusCode, 404)
+    const other = await collection(dbA, 'jobs').findOne({ site_id: siteA })
+    assert.equal((await crm(personal, 'GET', '/personal/jobs/' + other!._id)).statusCode, 404)
+    assert.equal((await crm(personal, 'DELETE', '/personal/schedules/' + other!._id)).statusCode, 404)
+    const connection = { api_key: 'saved-fixture-key', base_url: 'https://ai.example.com/v1', model: 'own-model' }
+    await ok(personal, 'PUT', '/personal/connection', connection, 204)
+    const plan = await ok(personal, 'GET', '/personal/plan')
+    assert.equal(plan.month.remaining, 1)
+    assert.equal(plan.models[0].model, 'gpt-4.1')
+    assert.ok(!JSON.stringify(plan).includes(connection.api_key))
+    assert.ok(!JSON.stringify(await collection(dbA, 'customers').findOne({ _id: account.id })).includes(connection.api_key))
+    const saved = { ...input, key_mode: 'own', model: connection.model, saved_connection: plan.connection.id }
+    assert.equal((await crm(personal, 'POST', '/jobs', { ...saved, base_url: 'https://another.example.com/v1' })).statusCode, 400)
+    const when = new Date(Date.now() + 5 * 60_000)
+    const scheduled = { ...input, publish: true, scheduled_at: when.toISOString() }
+    assert.equal((await crm(personal, 'POST', '/schedules', scheduled)).statusCode, 422)
+    await ok(personal, 'POST', '/websites/' + id + '/webhook-secret')
+    const concurrent = await Promise.all([crm(personal, 'POST', '/schedules', scheduled), crm(personal, 'POST', '/schedules', scheduled)])
+    assert.deepEqual(concurrent.map(response => response.statusCode).sort(), [202, 429])
+    const jobId = concurrent.find(response => response.statusCode === 202)!.json().job_id
+    const usage = await ok(personal, 'GET', '/personal/plan?at=' + when.toISOString())
+    assert.equal(usage.month.reserved, 1)
+    assert.equal(usage.month.remaining, 0)
+    const nextMonth = new Date(usage.month.resets_at)
+    const future = await ok(personal, 'POST', '/schedules', { ...scheduled, scheduled_at: nextMonth.toISOString() }, 202)
+    await ok(personal, 'DELETE', '/personal/schedules/' + future.job_id, undefined, 204)
+    assert.equal((await ok(personal, 'GET', '/personal/plan?at=' + nextMonth.toISOString())).month.remaining, 1)
+    const own = await ok(personal, 'POST', '/jobs', saved, 202)
+    await ok(personal, 'DELETE', '/personal/connection', undefined, 204)
+    assert.equal((await crm(personal, 'POST', '/jobs', saved)).statusCode, 409)
+    assert.equal(await collection(dbA, 'quota_reservations').countDocuments({ job_id: own.job_id }), 0)
+    const myJobs = (await ok(personal, 'GET', '/personal/jobs')).data
+    assert.equal(myJobs.length, 3)
+    assert.ok(myJobs.every((row: any) => row.website_id === id && !row.encrypted_key && !row.cost_usd))
+    const runtime = await effectiveConfig(dbA, partnerConfig(config))
+    // Several full article fixtures run back-to-back in the same minute.
+    runtime.providerLimits['openai-compatible'].tokensPerMinute = 2_000_000
+    const usedKeys: string[] = []
+    for (let i = 0; i < 2; i++) assert.ok(await runWriterOnce(dbA, runtime, {
+      async outline() { throw new Error('Fixture') },
+      async generate(input) {
+        usedKeys.push(input.key)
+        const article = { Title: 'Tiêu đề', Content: '<p>Bài viết</p>', Slug: 'tieu-de', Desc: 'Mô tả', Description: 'Tóm tắt', Keywords: ['hướng dẫn'] }
+        return { article, usage: null, responseId: null, model: input.model }
+      },
+      async repair() { throw new Error('Fixture') },
+    }))
+    assert.deepEqual(usedKeys.sort(), ['fixture-partner-a-key', connection.api_key])
+    assert.equal((await ok(personal, 'GET', '/personal/jobs/' + own.job_id)).article.Title, 'Tiêu đề')
+    assert.equal((await ok(personal, 'GET', '/personal/plan?at=' + when.toISOString())).month.used, 1)
+    const delivery = await collection(dbA, 'webhook_deliveries').findOne({ job_id: jobId })
+    assert.deepEqual(delivery!.next_attempt_at, when)
+    assert.equal(await runWebhookOnce(dbA, runtime, { async send() { assert.fail('Too early') } }), false)
+    await collection(dbA, 'webhook_deliveries').updateOne({ job_id: jobId }, { $set: { next_attempt_at: new Date(0) } })
+    let payload: any
+    await runWebhookOnce(dbA, runtime, { async send(request) {
+      payload = JSON.parse(request.body)
+      return { status: 200, acknowledgement: { success: true, id_post: 77 }, retryAfterMs: 0 }
+    } })
+    assert.equal(payload[0].PublishAt, when.toISOString())
+    assert.equal((await ok(personal, 'GET', '/personal/jobs/' + jobId)).id_post, 77)
+    assert.equal((await crm(personal, 'DELETE', '/personal/schedules/' + jobId)).statusCode, 409)
+    await ok(a, 'PATCH', '/customers/' + account.id, { key_mode: 'own', monthly_limit: null, daily_limit: null })
+    assert.equal((await crm(personal, 'POST', '/jobs', input)).statusCode, 403)
+    for (const cancelAt of ['writing', 'ready']) {
+      const next = await ok(personal, 'POST', '/schedules', { ...scheduled, key_mode: 'own', base_url: connection.base_url, keyAI: connection.api_key }, 202)
+      const cancel = () => ok(personal, 'DELETE', '/personal/schedules/' + next.job_id, undefined, 204)
+      await runWriterOnce(dbA, runtime, {
+        async outline() { throw new Error('Fixture') },
+        async generate(input) {
+          if (cancelAt === 'writing') await cancel()
+          const article = { Title: 'Bài đã giữ', Content: '<p>Bài</p>', Slug: 'bai', Desc: 'Tóm tắt', Description: 'Bài', Keywords: ['bài'] }
+          return { article, usage: null, responseId: null, model: input.model }
+        },
+        async repair() { throw new Error('Fixture') },
+      })
+      if (cancelAt === 'ready') {
+        assert.equal((await ok(personal, 'GET', '/personal/jobs/' + next.job_id)).status, 'ready')
+        await cancel()
+      }
+      const detail = await ok(personal, 'GET', '/personal/jobs/' + next.job_id)
+      assert.equal(detail.status, 'ready')
+      assert.equal(detail.delivery_status, 'canceled')
+      assert.equal(await collection(dbA, 'webhook_deliveries').countDocuments({ job_id: next.job_id }), 0)
+    }
+    const temp = (await ok(personal, 'POST', '/websites', { ...website, domain: 'transfer.example.com' }, 201)).id
+    await ok(personal, 'POST', '/websites/' + temp + '/token')
+    await ok(personal, 'POST', '/websites/' + temp + '/webhook-secret')
+    await ok(a, 'PATCH', '/websites/' + temp, { customer_id: customerA.id })
+    const moved = await collection(dbA, 'sites').findOne({ _id: temp })
+    assert.equal(moved!.webhook_secret, null)
+    assert.equal(moved!.webhook_url, null)
+    assert.equal(moved!.token_hash, undefined)
+    assert.equal((await crm(personal, 'POST', '/websites/' + temp + '/token')).statusCode, 404)
+  })
+  await t.test('root can grant and revoke a login on an existing customer, and deleting it removes the login', async () => {
+    const account = await ok(admin, 'POST', '/customers', { name: 'Editor', email: 'editor@example.test' }, 201)
+    const path = '/customers/' + account.id
+    await ok(admin, 'PATCH', path, { login: { username: 'editor', password } })
+    const user = await collection(root, 'users').findOne({ customer_id: account.id })
+    const editor = await actor(user!._id)
+    assert.equal((await ok(editor, 'GET', '/session')).partner, null)
+    assert.equal((await ok(editor, 'GET', '/personal/plan')).month, null)
+    await ok(admin, 'PATCH', path, { login: { enabled: false } })
+    assert.equal((await crm(editor, 'GET', '/websites')).statusCode, 401)
+    await ok(admin, 'PATCH', path, { login: { enabled: true, password: 'Fixture-another-password' } })
+    assert.equal((await crm(editor, 'GET', '/websites')).statusCode, 401)
+    await ok(admin, 'DELETE', path, undefined, 204)
+    assert.equal(await collection(root, 'users').findOne({ customer_id: account.id }), null)
+  })
   await t.test('root can disable and restore a group and reset its account without affecting another', async () => {
     await ok(admin, 'PATCH', `/partners/${first.id}`, { enabled: false })
     assert.equal((await crm(a, 'GET', '/customers')).statusCode, 401)
+    assert.equal((await crm(personal, 'GET', '/personal/plan')).statusCode, 401)
     assert.equal((await publicApi(tokenA, siteA, 'GET', '/v1/usage')).statusCode, 403)
     assert.equal((await crm(b, 'GET', '/customers')).statusCode, 200)
     assert.equal((await crm(admin, 'GET', `/customers?workspace=${first.id}`)).statusCode, 200)

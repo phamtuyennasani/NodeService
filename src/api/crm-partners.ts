@@ -94,11 +94,11 @@ export function registerPartners(app: FastifyInstance, root: Database, config: C
       const updated = await collection(source, 'partners').updateOne({ _id: id }, { $set: { ...fields, updated_at: new Date() } }, options)
       if (!updated.matchedCount) throw notFound()
       if (fields.enabled === false) {
-        const users = await collection(source, 'users').find({ partner_id: id, role: 'provider' }, options).toArray()
+        const users = await collection(source, 'users').find({ partner_id: id, role: { $in: ['provider', 'customer'] } }, options).toArray()
         for (const user of users) {
           // User locking also prevents a concurrent login/password rotation from reviving a session.
           await collection(source, 'users').updateOne({ _id: user._id }, { $inc: { auth_revision: 1 } }, options)
-          await revokePartnerSessions(source, user._id)
+          await revokeUserSessions(source, user._id)
         }
       }
     })
@@ -115,13 +115,13 @@ export function registerPartners(app: FastifyInstance, root: Database, config: C
         $set: { password_hash: passwordHash, updated_at: new Date() }, $inc: { auth_revision: 1 },
       }, { ...options, returnDocument: 'after' })
       if (!user) throw notFound()
-      await revokePartnerSessions(source, user._id)
+      await revokeUserSessions(source, user._id)
     })
     return reply.code(204).send()
   })
 }
 
-async function revokePartnerSessions(source: TransactionContext, userId: string) {
+export async function revokeUserSessions(source: TransactionContext, userId: string) {
   for (const name of ['sessions', 'crm_trusted_devices', 'crm_login_challenges', 'crm_email_challenges']) {
     await collection(source, name).deleteMany({ user_id: userId }, { session: source.session })
   }

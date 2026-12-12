@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "crm-api",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["tsx", "--env-file-if-exists=.env", "src/main.ts", "api"],
+      "port": 3210
+    },
+    {
+      "name": "crm-api-vite",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev:web:api", "--", "api"],
+      "port": 3210
+    },
+    {
+      "name": "crm-web",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite"],
+      "port": 5173
+    }
+  ]
+}

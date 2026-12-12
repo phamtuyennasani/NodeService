@@ -6,7 +6,8 @@ export type { WritingStage } from '../../src/writing-stage.js';
 export type SeoRepairStatus = 'not_needed' | 'applied' | 'kept_draft' | 'skipped';
 
 export interface Session {
-  role?: 'root' | 'provider';
+  role?: 'root' | 'provider' | 'customer';
+  customer_id?: string;
   partner?: { id: string; name: string } | null;
   username: string;
   csrf_token: string;
@@ -84,6 +85,7 @@ export interface CatalogProvider {
 }
 
 export interface Customer {
+  login?: { username: string; enabled: boolean };
   id: string;
   name: string;
   email: string | null;
@@ -140,6 +142,35 @@ export interface Usage {
     scheduled_at: string | null;
     website_name: string;
   }[];
+}
+
+export interface PersonalPlan extends Usage {
+  key_mode: 'own' | 'service';
+  at: string;
+  active: boolean;
+  max_length: number | null;
+  models: { model: string; display_name: string; provider: string }[];
+  connection: { id: string; model: string; base_url: string } | null;
+}
+
+export interface PersonalJob {
+  id: string;
+  website_id: string;
+  website_name: string;
+  keyword: string;
+  key_mode: 'own' | 'service';
+  model: string;
+  mode: string;
+  created_at: string;
+  scheduled_at?: string | null;
+  publish_at?: string;
+  status: string;
+  writing_stage?: WritingStage | null;
+  delivery_status?: string;
+  id_post?: string | number;
+  can_cancel: boolean;
+  error_message?: string;
+  article?: { Title: string; SeoTitle?: string; Content: string; Description?: string; Keywords?: string[] } | null;
 }
 
 export interface Job {

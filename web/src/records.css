@@ -1,5 +1,8 @@
 /* Directory and activity tables */
 .record-panel .table-toolbar { row-gap: 10px; }
+.ant-modal:is(.customer-edit, .personal-compose) { top: clamp(12px, 4dvh, 48px); }
+:is(.customer-edit, .personal-compose) .ant-modal-container { display: flex; flex-direction: column; max-height: 90dvh; }
+:is(.customer-edit, .personal-compose) .ant-modal-body { min-height: 0; overflow-y: auto; padding: 3px; overscroll-behavior: contain; }
 .record-panel .contact-name { gap: 12px; }
 .record-panel .contact-name > span:last-child { min-width: 0; }
 .record-panel .table-identity strong, .record-panel .contact-name strong { line-height: 1.5; }

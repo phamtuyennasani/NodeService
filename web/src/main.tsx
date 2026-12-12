@@ -8,7 +8,7 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/vi';
 import {
   AppstoreOutlined, ArrowRightOutlined, BookOutlined, CalendarOutlined, ClusterOutlined,
-  DollarOutlined, DownOutlined, FileTextOutlined, GlobalOutlined, LockOutlined, LogoutOutlined,
+  DollarOutlined, DownOutlined, FileTextOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, KeyOutlined,
   MenuOutlined, RightOutlined, SearchOutlined, SendOutlined, SettingOutlined, TeamOutlined, UserOutlined,
 } from '@ant-design/icons';
 import '@fontsource/inter/latin-400.css';
@@ -40,6 +40,17 @@ const Account = lazy(() => import('./Account').then((page) => ({ default: page.A
 const Partners = lazy(() => import('./Partners').then((page) => ({ default: page.Partners })));
 const Keywords = lazy(() => import('./Keywords').then((page) => ({ default: page.Keywords })));
 
+const Personal = lazy(() => import('./Personal').then(page => ({ default: page.Personal })));
+const personalGroups = [
+  { label: 'Bàn biên tập', items: [
+    { key: 'jobs', label: 'Bài viết & lịch đăng', icon: FileTextOutlined },
+    { key: 'websites', label: 'Website', icon: GlobalOutlined },
+  ] },
+  { label: 'Cá nhân', items: [
+    { key: 'connection', label: 'API key riêng', icon: KeyOutlined },
+    { key: 'account', label: 'Tài khoản', icon: UserOutlined },
+  ] },
+];
 const navigationGroups = [
   { label: 'Vận hành', items: [
     { key: 'overview', label: 'Tổng quan', icon: AppstoreOutlined },
@@ -61,7 +72,9 @@ const navigationGroups = [
     { key: 'account', label: 'Tài khoản', icon: UserOutlined },
   ] },
 ];
-const navigation = navigationGroups.flatMap((group) => group.items.map((item) => ({ ...item, group: group.label })));
+const flatten = (groups: typeof navigationGroups) => groups.flatMap((group) => group.items.map((item) => ({ ...item, group: group.label })));
+const navigation = flatten(navigationGroups);
+const personalNavigation = flatten(personalGroups);
 
 function Brand() {
   return (
@@ -107,7 +120,7 @@ function Login({ onLogin, sessionError }: { onLogin: (session: Session) => void;
     setResendAt(time + next.resend_after * 1000);
     setExpiresAt(time + next.expires_in * 1000);
     setNow(time);
-    otpForm.resetFields(['code']);
+    if (challenge) otpForm.resetFields(['code']);
   }
 
   async function submit(values: { username: string; password: string; remember_me?: boolean }) {
@@ -166,15 +179,15 @@ function Login({ onLogin, sessionError }: { onLogin: (session: Session) => void;
         </div>
         <div className="crm-login-caption">
           <h2>Quản lý dịch vụ<br />viết bài AI.</h2>
-          <p>Theo dõi yêu cầu viết, hạn mức khách hàng và chi phí AI.</p>
+          <p>Quản lý website, viết bài và theo dõi lịch đăng của bạn.</p>
         </div>
       </section>
       <section className="crm-login-panel" aria-labelledby="login-heading">
         <div className="crm-login-form">
           <h1 id="login-heading">{challenge ? 'Xác minh thiết bị' : 'Đăng nhập'}</h1>
-          <p>{challenge ? `Nhập mã 8 chữ số đã gửi tới ${challenge.email_hint}.` : 'Nhập tài khoản quản trị để vào Bàn biên tập.'}</p>
+          <p>{challenge ? `Nhập mã 8 chữ số đã gửi tới ${challenge.email_hint}.` : 'Dùng tài khoản CRM đã được cấp để vào Bàn biên tập.'}</p>
           {(error ?? sessionError) && <Alert className="resource-error" type="error" showIcon title={error ?? sessionError} />}
-          {challenge ? <Form form={otpForm} layout="vertical" requiredMark={false} size="large" initialValues={{ trust_device: false }} onFinish={verify} preserve={false}>
+          {challenge ? <Form key="otp" form={otpForm} layout="vertical" requiredMark={false} size="large" initialValues={{ trust_device: false }} onFinish={verify} preserve={false}>
             <Form.Item name="code" label="Mã OTP" rules={[{ required: true, message: 'Nhập mã OTP.' }, { pattern: /^\d{8}$/, message: 'Mã OTP gồm 8 chữ số.' }]}>
               <Input inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus disabled={pending} />
             </Form.Item>
@@ -187,7 +200,7 @@ function Login({ onLogin, sessionError }: { onLogin: (session: Session) => void;
               <Button type="link" onClick={() => void resend()} disabled={pending || now < resendAt}>{now < resendAt ? `Gửi lại mã sau ${Math.ceil((resendAt - now) / 1000)}s` : 'Gửi lại mã OTP'}</Button>
               <Button type="text" onClick={backToLogin} disabled={pending}>Đổi tài khoản</Button>
             </div>
-          </Form> : <Form form={loginForm} layout="vertical" requiredMark={false} size="large" initialValues={{ remember_me: false }} onFinish={submit}>
+          </Form> : <Form key="login" form={loginForm} layout="vertical" requiredMark={false} size="large" initialValues={{ remember_me: false }} onFinish={submit}>
             <Form.Item name="username" label="Tên đăng nhập" rules={[{ required: true, message: 'Nhập tên đăng nhập.' }]}>
               <Input prefix={<UserOutlined />} autoComplete="username" autoFocus={window.matchMedia('(min-width: 801px)').matches} />
             </Form.Item>
@@ -205,9 +218,10 @@ function Login({ onLogin, sessionError }: { onLogin: (session: Session) => void;
   );
 }
 
-function getLocation() {
+function getLocation(personal: boolean) {
   const [key, search] = window.location.hash.slice(1).split('?');
-  return { key: navigation.some((item) => item.key === key) ? key : 'overview', query: new URLSearchParams(search) };
+  const pages = personal ? personalNavigation : navigation;
+  return { key: pages.some((item) => item.key === key) ? key : pages[0].key, query: new URLSearchParams(search) };
 }
 
 function savedWorkspace(session: Session) {
@@ -218,6 +232,7 @@ function savedWorkspace(session: Session) {
 
 function Workspace({ session, onSession, onSignOut }: { session: Session; onSession: (session: Session) => void; onSignOut: () => void }) {
   const isRoot = session.role === 'root';
+  const personal = session.role === 'customer';
   const [selectedWorkspace, selectWorkspace] = useState(() => savedWorkspace(session));
   const partners = useResource<{ data: PartnerAccount[] }>(isRoot ? '/partners' : null);
   function changeWorkspace(id: string) {
@@ -229,7 +244,7 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
   const accountName = session.display_name?.trim() || session.username;
   const nameParts = accountName.split(/\s+/);
   const avatarText = (nameParts.length > 1 ? `${Array.from(nameParts[0])[0] ?? ''}${Array.from(nameParts.at(-1)!)[0] ?? ''}` : Array.from(accountName).slice(0, 2).join('')).toUpperCase();
-  const [location, setLocation] = useState(getLocation);
+  const [location, setLocation] = useState(() => getLocation(personal));
   const [mobileMenu, setMobileMenu] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [passwordPending, setPasswordPending] = useState(false);
@@ -238,7 +253,7 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
 
   useEffect(() => {
     function update() {
-      setLocation(getLocation());
+      setLocation(getLocation(personal));
       setMobileMenu(false);
     }
     window.addEventListener('hashchange', update);
@@ -251,7 +266,7 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
       window.removeEventListener('hashchange', update);
       desktop.removeEventListener('change', closeMobileMenu);
     };
-  }, []);
+  }, [personal]);
 
   async function logout() {
     try {
@@ -276,7 +291,8 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
     }
   }
 
-  const active = navigation.find((item) => item.key === location.key) ?? navigation[0];
+  const pages = personal ? personalNavigation : navigation;
+  const active = pages.find((item) => item.key === location.key) ?? pages[0];
   useEffect(() => {
     window.scrollTo(0, 0);
     document.title = `${active.label} · Bàn biên tập`;
@@ -285,7 +301,7 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
   const menu = (
     <div className="crm-menu">
       <nav aria-label="Điều hướng CRM">
-        {navigationGroups.map((group) => (
+        {(personal ? personalGroups : navigationGroups).map((group) => (
           <div key={group.label} className="crm-nav-group">
             <div className="crm-nav-label">{group.label}</div>
             {group.items.filter(item => item.key !== 'partners' || isRoot).map(({ key, label, icon: Icon }) => (
@@ -312,14 +328,14 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
         }}>
           <button type="button" className="crm-account-button" aria-label={`Tài khoản ${accountName}`} aria-haspopup="menu">
             <span className="crm-avatar" aria-hidden="true">{avatarText}</span>
-            <span className="crm-identity"><strong>{accountName}</strong><span>{session.role === 'provider' ? 'Quản trị đối tác' : isRoot ? 'Root' : 'Quản trị viên'}</span></span>
+            <span className="crm-identity"><strong>{accountName}</strong><span>{personal ? 'Khách hàng cá nhân' : session.role === 'provider' ? 'Quản trị đối tác' : isRoot ? 'Root' : 'Quản trị viên'}</span></span>
             <DownOutlined className="crm-account-caret" aria-hidden="true" />
           </button>
         </Dropdown>
       </div>
     </div>
   );
-  const brandLink = <a href="#overview" className="crm-brand-link" aria-label="Bàn biên tập, tổng quan" onClick={() => setMobileMenu(false)}><Brand /></a>;
+  const brandLink = <a href={personal ? '#jobs' : '#overview'} className="crm-brand-link" aria-label="Bàn biên tập, tổng quan" onClick={() => setMobileMenu(false)}><Brand /></a>;
 
   return (
     <div className="crm-workspace">
@@ -348,10 +364,12 @@ function Workspace({ session, onSession, onSignOut }: { session: Session; onSess
         <main id="crm-main" tabIndex={-1} className="crm-page" key={`${selectedWorkspace}:${location.key}?${location.query}`}>
           {partners.error && <Alert type="error" title={partners.error.message} action={<Button onClick={partners.reload}>Thử lại</Button>} />}
           <Suspense fallback={<div role="status" aria-label="Đang tải"><Skeleton active paragraph={{ rows: 4 }} /></div>}>
+            {personal && (location.key === 'jobs' || location.key === 'connection') &&
+              <Personal query={location.query} connection={location.key === 'connection'} />}
             {location.key === 'overview' && <Dashboard query={location.query} />}
             {location.key === 'customers' && <Customers query={location.query} />}
-            {location.key === 'websites' && <Websites query={location.query} />}
-            {location.key === 'jobs' && <Jobs query={location.query} />}
+            {location.key === 'websites' && <Websites query={location.query} personal={personal} />}
+            {!personal && location.key === 'jobs' && <Jobs query={location.query} />}
             {location.key === 'keywords' && <Keywords query={location.query} />}
             {location.key === 'deliveries' && <Deliveries query={location.query} />}
             {location.key === 'providers' && <Providers />}

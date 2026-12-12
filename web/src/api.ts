@@ -259,7 +259,10 @@ export function useSearchValue(value: string, delay = 250) {
 export function useCatalog(path: '/customers' | '/websites', selected?: string | null, customerId?: string, enabled = true) {
   const [search, setSearch] = useState('');
   const q = useSearchValue(search);
-  type CatalogEntry = { id: string; name: string; customer_id?: string; key_mode?: 'own' | 'service' };
+  type CatalogEntry = {
+    id: string; name: string; customer_id?: string; key_mode?: 'own' | 'service';
+    webhook_url?: string | null; webhook_secret_configured?: boolean;
+  };
   const list = useResource<{ data: CatalogEntry[] }>(enabled ? withQuery(path, { q, limit: 50, customer_id: customerId }) : null);
   const current = list.data?.data ?? [];
   const needSelected = enabled && selected && !current.some((item) => item.id === selected);
