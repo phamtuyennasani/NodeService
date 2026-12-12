@@ -18,7 +18,7 @@ import { excludedContentIdsSchema } from '../site-content.js'
 import type { SeoReport } from '../worker/seo.js'
 import type { WritingStage } from '../writing-stage.js'
 import { clientAddress } from '../request-security.js'
-import { sameWidgetToken, widgetGrantSeconds, widgetOrigin, widgetReadToken, widgetSignature } from '../widget-access.js'
+import { sameWidgetToken, widgetGrantSeconds, widgetKeyOption, type WidgetKeyGrant, widgetOrigin, widgetReadToken, widgetSignature } from '../widget-access.js'
 import { admitSiteProof, installSiteProofParser, siteProofRequired, siteSecurityFilter, verifySiteRequest, type SiteSecurity } from '../site-proof.js'
 import { languageConfigSchema, languageMetadata, languageSummary, localeSchema, translationSourceSchema, validateWritingLanguage, type LanguageWriting } from '../article-language.js'
 import { articleIdentity, articleIdentityFields, resolveArticleIdentity, type ArticleIdentity } from '../article-group.js'
@@ -30,11 +30,16 @@ export interface Site extends SiteSecurity {
   webhook_secret: string | null
   widget_origin?: string
   widget_domain?: string
+  /** Requested only by a signed widget preview. Recheck the grant inside the transaction. */
+  widgetKeyId?: string
   /** Server-only options from the authenticated personal CRM session. */
   personal?: { owner: string, savedConnection?: string, publish: boolean }
 }
 interface JobDoc { keyword_brief?: KeywordBrief, publish_at?: Date }
-interface CustomerDoc extends Package { _id: string; name: string; email: string | null; phone: string | null; notes: string | null; updated_at: Date; created_at: Date }
+interface CustomerDoc extends Package {
+  login?: { enabled: boolean }
+  personal_ai?: { id: string, model: string, encrypted_key: string }
+  _id: string; name: string; email: string | null; phone: string | null; notes: string | null; updated_at: Date; created_at: Date }
 interface JobDoc extends LanguageWriting, ArticleIdentity { _id: string; site_id: string; customer_id: string; client_request_id: string; request_hash: string; mode: 'scheduled' | 'preview' | 'rewrite'; widget_origin?: string; source_article_id: string | null; retry_of_job_id: string | null; version: number; provider: Provider; model: string; keyword: string; tone: string; style: string; length: number; instructions: string | null; use_research?: boolean; exclude_content_ids?: string[]; key_mode: 'own' | 'service'; encrypted_key: string | null; status: string; writing_stage?: WritingStage | null; scheduled_at: Date | null; available_at: Date; attempt_count: number; lease_token: string | null; lease_expires_at: Date | null; started_at: Date | null; completed_at: Date | null; result: unknown[] | null; seo_report?: SeoReport | null; seo_repair_status?: 'not_needed' | 'applied' | 'kept_draft' | 'skipped' | null; error_code: string | null; error_message: string | null; created_at: Date; updated_at: Date }
 
 export const writingFields = z.object({
@@ -91,13 +96,15 @@ async function lockedCustomer(source: MongoSource, id: string) {
   if (!locked.matchedCount) throw notFound()
   const customer = await collection<CustomerDoc>(source, 'customers').findOne({ _id: id }, { session })
   if (!customer) throw notFound()
-  return asPackage(customer)
+  return customer
 }
 
 async function lockedSite(source: TransactionContext, site: Site) {
   const filter = { _id: site.id, customer_id: site.customer_id, token_hash: site.token_hash, ...siteSecurityFilter(site), ...(site.widget_domain ? { domain: site.widget_domain } : {}) }
   // Token rotation and ownership changes must conflict with in-flight writes.
-  const locked = await collection(source, 'sites').updateOne(filter, { $inc: { relation_version: 1 } }, { session: source.session })
+  const locked = await collection(source, 'sites').updateOne(filter, {
+    $inc: { relation_version: 1 }, ...(site.widget_origin ? { $set: { last_used_at: new Date() } } : {}),
+  }, { session: source.session })
   if (!locked.matchedCount) throw new ApiError(401, 'invalid_site_token', 'Token hoặc chủ sở hữu website đã thay đổi. Vui lòng kết nối lại.')
   const row = await collection(source, 'sites').findOne(filter, { session: source.session })
   if (!row) throw new ApiError(401, 'invalid_site_token', 'Token hoặc chủ sở hữu website đã thay đổi. Vui lòng kết nối lại.')
@@ -153,14 +160,21 @@ export async function createJob(db: Database, config: Config, site: Site, client
   const scheduledAt = scheduled ? new Date(scheduled) : null
   const personal = site.personal
   if (personal && personal.owner !== site.customer_id) throw notFound()
-  if (personal?.savedConnection && (writing.key_mode !== 'own' || writing.base_url || writing.api_key || writing.keyAI)) {
+  if (site.widgetKeyId && (!site.widget_origin || !site.proof || mode !== 'preview' || personal)) {
+    throw new ApiError(403, 'widget_key_forbidden', 'Cần xác thực widget bằng khóa ký của website.')
+  }
+  if ((personal?.savedConnection || site.widgetKeyId) &&
+      (writing.key_mode !== 'own' || writing.base_url || writing.api_key || writing.keyAI || (site.widgetKeyId && writing.provider))) {
     throw new ApiError(400, 'connection_conflict', 'Chỉ chọn một kết nối AI cá nhân.')
   }
-  const fingerprint = requestFingerprint({ writing, mode, scheduledAt, sourceId, retryOfJobId, ...(personal ? { personal } : {}), ...(keywordSelection ? { keywordSelection } : {}) }, config)
+  const fingerprint = requestFingerprint({ writing, mode, scheduledAt, sourceId, retryOfJobId,
+    ...(personal ? { personal } : {}), ...(site.widgetKeyId ? { widgetKeyId: site.widgetKeyId } : {}),
+    ...(keywordSelection ? { keywordSelection } : {}) }, config)
   const created = await transaction(db, async client => {
     const session = sessionOf(client)
     const currentSite = await lockedSite(client, site)
-    const customer = await lockedCustomer(client, site.customer_id)
+    const owner = await lockedCustomer(client, site.customer_id)
+    const customer = asPackage(owner)
     const pkg = writingPackage(customer, writing.key_mode)
     const existing = await collection<JobDoc>(client, 'jobs').findOne({ site_id: site.id, customer_id: customer.id, client_request_id: clientId }, { session })
     if (existing) {
@@ -193,14 +207,18 @@ export async function createJob(db: Database, config: Config, site: Site, client
       if (keyState === 'missing') throw new ApiError(422, 'service_key_unavailable', 'Nhà cung cấp này chưa được cấu hình key dịch vụ.')
     }
     let encryptedKey: string | null
-    if (personal?.savedConnection) {
-      const saved = await collection(client, 'customers').findOne({
-        _id: personal.owner, 'personal_ai.id': personal.savedConnection, 'login.enabled': true,
-      }, { session, projection: { personal_ai: 1 } })
-      if (!saved?.personal_ai?.encrypted_key) throw new ApiError(409, 'connection_changed', 'API key đã thay đổi. Tải lại trang để chọn kết nối mới.')
-      // Copy the sealed endpoint/key pair. The browser never receives either the
-      // key or its ciphertext, and rotation does not redirect a scheduled job.
-      encryptedKey = saved.personal_ai.encrypted_key
+    if (site.widgetKeyId) {
+      // The grant is scoped to this website, this key revision and its exact model.
+      const option = widgetKeyOption(currentSite.widget_key, owner)
+      if (option?.id !== site.widgetKeyId || option.model !== writing.model || !owner.personal_ai?.encrypted_key) {
+        throw new ApiError(403, 'widget_key_forbidden', 'Quyền dùng key CRM đã thay đổi. Mở lại widget để cập nhật.')
+      }
+      encryptedKey = owner.personal_ai.encrypted_key
+    } else if (personal?.savedConnection) {
+      if (!owner.login?.enabled || owner.personal_ai?.id !== personal.savedConnection || !owner.personal_ai.encrypted_key) {
+        throw new ApiError(409, 'connection_changed', 'API key đã thay đổi. Tải lại trang để chọn kết nối mới.')
+      }
+      encryptedKey = owner.personal_ai.encrypted_key
     } else encryptedKey = encryptedKeyFor(writing, pkg, config)
     const jobId = randomUUID()
     const keywordBrief = keywordSelection ? await loadKeywordBrief(client, site.id, customer.id, keywordSelection,
@@ -261,7 +279,7 @@ async function siteCatalog(db: Database, config: Config, request: FastifyRequest
 }
 
 function registerDirectWidget(app: FastifyInstance, db: Database, config: Config) {
-  const sites = new WeakMap<FastifyRequest, Site>()
+  const sites = new WeakMap<FastifyRequest, Site & { widget_key?: WidgetKeyGrant }>()
   const rateKey = (request: FastifyRequest) => `${String((request.params as Record<string, unknown>)?.site_id ?? '').slice(0, 36)}:${clientAddress(request.ip)}`
   const cors = async (request: FastifyRequest, reply: FastifyReply) => {
     const { site_id } = z.object({ site_id: idSchema }).parse(request.params)
@@ -274,7 +292,8 @@ function registerDirectWidget(app: FastifyInstance, db: Database, config: Config
     if (!origin) throw new ApiError(403, 'invalid_widget_origin', 'Website không được phép sử dụng widget này.')
     reply.header('Access-Control-Allow-Origin', origin).header('Vary', 'Origin')
       .header('Cache-Control', 'no-store').header('Cross-Origin-Resource-Policy', 'cross-origin')
-    sites.set(request, { ...asSite(row as Record<string, unknown>)!, widget_origin: origin, widget_domain: String(row.domain) })
+    sites.set(request, { ...asSite(row as Record<string, unknown>)!, widget_origin: origin, widget_domain: String(row.domain),
+      widget_key: row.widget_key })
   }
   const siteFor = (request: FastifyRequest) => {
     const site = sites.get(request)
@@ -321,11 +340,25 @@ function registerDirectWidget(app: FastifyInstance, db: Database, config: Config
   }
   app.get('/v1/widget/:site_id/models', readOptions, async request => {
     const { site, expiry } = grantFor(request)
-    const row = await collection<CustomerDoc>(db, 'customers').findOne({ _id: site.customer_id })
+    const row = await collection<CustomerDoc>(db, 'customers').findOne({ _id: site.customer_id }, {
+      projection: { key_mode: 1, allowed_models: 1, daily_limit: 1, monthly_limit: 1, starts_at: 1, ends_at: 1,
+        max_length: 1, 'login.enabled': 1, 'personal_ai.id': 1, 'personal_ai.model': 1 },
+    })
     if (!row) throw notFound()
     const customer = asPackage(row)
-    return { key_mode: customer.key_mode, data: await listModelsForCustomer(db, config, customer), grant_expires_at: expiry, ...(siteProofRequired(site) ? { proof_required: true } : {}) }
+    const key = site.signing_public_key && widgetKeyOption(site.widget_key, row)
+    const [data, quota] = await Promise.all([
+      row.login && customer.key_mode === 'own' ? [] : listModelsForCustomer(db, config, customer),
+      row.login && customer.key_mode === 'service' ? usage(db, customer, new Date()) : null,
+    ])
+    return {
+      key_mode: customer.key_mode, data, grant_expires_at: expiry,
+      ...(siteProofRequired(site) ? { proof_required: true } : {}),
+      ...(key ? { widget_key: key } : {}),
+      ...(quota ? { credits: { active: quota.active, today: quota.day?.remaining, month: quota.month?.remaining } } : {}),
+    }
   })
+  const widgetWriting = writingFields.extend({ widget_key: z.uuid().optional() }).strict()
   app.post('/v1/widget/:site_id/previews', {
     onRequest: cors, bodyLimit: WIDGET_REQUEST_BODY_LIMIT,
     config: { rateLimit: { max: 12, timeWindow: '1 minute', keyGenerator: rateKey } },
@@ -333,7 +366,11 @@ function registerDirectWidget(app: FastifyInstance, db: Database, config: Config
     const site = siteFor(request)
     if (siteProofRequired(site)) site.proof = verifySiteRequest(site, request)
     else grantFor(request)
-    const writing = writingFields.strict().parse(request.body)
+    const { widget_key, ...writing } = widgetWriting.parse(request.body)
+    if (widget_key) {
+      grantFor(request)
+      site.widgetKeyId = widget_key
+    }
     const result = await createJob(db, config, site, requestId(request), writing, 'preview', undefined)
     return reply.code(202).send({ ...result, read_token: widgetReadToken(site.token_hash!, site.id, site.customer_id, site.widget_origin!, result.job_id) })
   })
@@ -443,7 +480,7 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
     const updated = await transaction(db, async client => {
       await lockedSite(client, site)
       await admitSiteProof(client, site)
-      const customer = await lockedCustomer(client, site.customer_id)
+      const customer = asPackage(await lockedCustomer(client, site.customer_id))
       const session = sessionOf(client)
       const version = Number(match)
       const job = await readSchedule(client, site, job_id)

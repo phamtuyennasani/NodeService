@@ -52,7 +52,7 @@ const personalRoutes = new Set([
   'POST /websites/:id/content-catalog/check', 'POST /websites/:id/webhook-secret',
   'POST /jobs', 'POST /schedules', 'GET /personal/plan', 'PUT /personal/connection',
   'DELETE /personal/connection', 'GET /personal/jobs', 'GET /personal/jobs/:id',
-  'DELETE /personal/schedules/:id',
+  'DELETE /personal/schedules/:id', 'PUT /personal/websites/:id/widget-key',
 ].map(route => route.replace(' /', ' /api/crm/')))
 
 const customerScopes = new WeakMap<FastifyRequest, string>()

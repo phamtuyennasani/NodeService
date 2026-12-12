@@ -1,6 +1,33 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { digest } from './security.js'
 
 export const widgetGrantSeconds = 3600
+
+export interface WidgetKeyGrant { id: string, connection_id: string }
+type WidgetOwner = {
+  login?: { enabled: boolean }
+  personal_ai?: { id: string, model: string }
+}
+
+// The editor sees an opaque, per-site authorization and the one approved model.
+// The customer's connection ID, endpoint and credentials stay on the server.
+export function widgetKeyOption(grant: WidgetKeyGrant | undefined, customer: WidgetOwner) {
+  const connection = customer.personal_ai
+  if (!customer.login?.enabled || !connection || !grant || grant.connection_id !== connection.id) return
+  return { id: grant.id, model: connection.model }
+}
+
+// Bind confirmation in the CRM to the exact website, credentials and current
+// authorization the owner reviewed, including concurrent changes from other tabs.
+export function widgetKeySettings(site: {
+  _id: string, customer_id: string, domain: string, token_hash?: string | null,
+  signing_public_key?: string | null, widget_key?: WidgetKeyGrant,
+}, customer: WidgetOwner) {
+  if (!customer.login?.enabled || !customer.personal_ai) return null
+  const revision = digest(JSON.stringify([site._id, site.customer_id, site.domain, site.token_hash,
+    site.signing_public_key, site.widget_key?.id, customer.personal_ai.id]))
+  return { revision, model: customer.personal_ai.model, enabled: Boolean(widgetKeyOption(site.widget_key, customer)) }
+}
 
 /** Domains in CRM are canonical host[:port] values, not a list of subdomains. */
 export function widgetOrigin(value: string, domain: string, development = false): string | null {

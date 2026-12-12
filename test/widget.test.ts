@@ -659,6 +659,8 @@ test('remote widget verifies the site before launch and sends only the selected 
   type ApiCall = { url: string; method: string; headers: Record<string, string>; body?: Record<string, unknown> };
   const calls: ApiCall[] = [];
   let keyMode: 'own' | 'service' = 'service';
+  let enableCrmKey = false;
+  const crmKey = { id: '7d1353a4-dbdc-4de0-b89a-66b819d9267e', model: 'crm-private-model' };
   let release: (() => void) | undefined;
   const firstHandshake = new Promise<void>(resolve => { release = resolve; });
   try {
@@ -666,6 +668,7 @@ test('remote widget verifies the site before launch and sends only the selected 
     await page.route('**/*', async route => {
       const req = route.request();
       const url = new URL(req.url());
+      if (url.origin === siteOrigin && url.pathname === '/authorize') return route.fulfill({ json: { proof: 'fixture-proof' } });
       if (url.origin === siteOrigin || url.origin === wrongOrigin) {
         if (url.pathname !== '/') return route.fulfill({ status: 204 });
         const credentials = url.searchParams.has('own') ? personal : { base_url: null, api_key: null, model: null };
@@ -673,7 +676,7 @@ test('remote widget verifies the site before launch and sends only the selected 
         const config = JSON.stringify({ mount: '#tools', form: '#article', ...credentials, fields: { Title: '[name=title]' } });
         return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8">
           <form id="article"><input name="title"><div id="tools"></div></form>
-          <script src="${script}"></script><script>AIWriter.mount(${config});</script>` });
+          <script src="${script}" data-authorize-url="/authorize" data-csrf-token="fixture-csrf"></script><script>AIWriter.mount(${config});</script>` });
       }
       if (url.origin === crmOrigin && url.pathname === '/widget/v1/ai-writer.js') {
         return route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text });
@@ -683,7 +686,7 @@ test('remote widget verifies the site before launch and sends only the selected 
       const cors = {
         'Access-Control-Allow-Origin': siteOrigin,
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'content-type, idempotency-key, x-widget-expires, x-widget-signature, x-widget-read-token',
+        'Access-Control-Allow-Headers': 'content-type, idempotency-key, x-widget-expires, x-widget-signature, x-widget-read-token, x-site-proof',
       };
       const method = req.method();
       if (method === 'OPTIONS') return route.fulfill({ headers: cors, status: 204 });
@@ -694,6 +697,7 @@ test('remote widget verifies the site before launch and sends only the selected 
         if (calls.length === 1) await firstHandshake;
         return route.fulfill({ headers: cors, json: {
           key_mode: keyMode, grant_expires_at: expires,
+          ...(enableCrmKey ? { widget_key: crmKey, proof_required: true, credits: { active: true, month: 0, today: 0 } } : {}),
           data: keyMode === 'own' ? [] : [
             { provider: 'openai', model: 'service-model', display_name: 'Model được cấp' },
             { provider: 'openai', model: 'second-model', display_name: 'Model thứ hai' },
@@ -798,6 +802,35 @@ test('remote widget verifies the site before launch and sends only the selected 
       assert.equal(new URL(call.url).search, '');
       assert.equal(call.headers.cookie, undefined);
     }
+
+    // A depleted service allowance never switches the charge to either private key automatically.
+    enableCrmKey = true;
+    keyMode = 'service';
+    await page.goto(siteOrigin + '/?own=1');
+    await openModels();
+    await dialog.getByText('Đã hết tín dụng tháng này.').waitFor();
+    assert.equal(await write.isDisabled(), true);
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.check();
+    await dialog.getByText(/Key trên website · Không trừ tín dụng/).waitFor();
+    await dialog.getByLabel('Kết nối riêng').selectOption('crm');
+    await dialog.getByText(/Key đã lưu trong CRM · crm-private-model/).waitFor();
+    await dialog.getByLabel('Từ khóa', { exact: true }).fill('chọn key');
+    await write.click();
+    await waitForPreview();
+    const saved = calls.filter(call => call.method === 'POST').at(-1)!;
+    assert.equal(saved.headers['x-site-proof'], 'fixture-proof');
+    assert.deepEqual(saved.body, { widget_key: crmKey.id, model: crmKey.model, key_mode: 'own', keyword: 'chọn key',
+      tone: 'Thân thiện', style: 'Hướng dẫn', length: 800, use_research: true });
+    keyMode = 'own';
+    await page.goto(siteOrigin);
+    await launch.click();
+    await dialog.getByText(/Key đã lưu trong CRM · crm-private-model/).waitFor();
+    assert.equal(await toggle.isVisible(), false);
+    await dialog.getByLabel('Từ khóa', { exact: true }).fill('chỉ dùng key');
+    await write.click();
+    await waitForPreview();
+    assert.deepEqual(calls.filter(call => call.method === 'POST').at(-1)!.body, { ...saved.body, keyword: 'chỉ dùng key' });
   } finally {
     release?.();
     await browser.close();

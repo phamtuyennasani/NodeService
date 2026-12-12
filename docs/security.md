@@ -93,7 +93,14 @@ Root và đối tác cấp tài khoản trong nhóm đang quản lý. Kiểm tra
 
 Mỗi yêu cầu CRM của khách phải có liên kết còn hoạt động tới đúng hồ sơ trong đúng nhóm. Máy chủ không nhận tham số `workspace` từ khách. Chỉ các cặp phương thức và đường dẫn đã cho phép trong `crm-session.ts` mới được truy cập. Mọi truy vấn website, lịch và bài viết đều lấy mã khách hàng từ phiên. Khách không dùng API báo cáo, bảng giá, sự kiện toàn nhóm, thiết lập nhà cung cấp hoặc sửa gói dịch vụ.
 
-Kết nối AI đã lưu chỉ dùng qua phiên CRM của chính khách. Khóa và địa chỉ gửi được mã hóa cùng nhau. Khi tạo yêu cầu bằng khóa đã lưu, CRM đối chiếu phiên bản kết nối lúc khách chọn, từ chối địa chỉ hoặc khóa khác gửi kèm, rồi sao chép bản mã vào yêu cầu. Xóa khóa đã lưu không hủy công việc đang chờ. Nếu cần thu hồi ngay, hủy lịch và thu hồi khóa tại nhà cung cấp AI. Xem [hướng dẫn cho khách hàng cá nhân](../README.md#tài-khoản-khách-hàng-cá-nhân).
+Mặc định chỉ khách dùng được kết nối AI đã lưu qua phiên CRM của mình. Khóa và địa chỉ gửi được mã hóa cùng nhau. Khi tạo yêu cầu bằng khóa đã lưu, CRM đối chiếu phiên bản kết nối lúc khách chọn, từ chối địa chỉ hoặc khóa khác gửi kèm, rồi sao chép bản mã vào yêu cầu. Xóa khóa đã lưu không hủy công việc đang chờ. Nếu cần thu hồi ngay, hủy lịch và thu hồi khóa tại nhà cung cấp AI. Xem [hướng dẫn cho khách hàng cá nhân](../README.md#tài-khoản-khách-hàng-cá-nhân).
+
+#### Quyền của widget trên website cá nhân
+
+- Chỉ khách hàng sở hữu website được cấp hoặc tắt quyền dùng key CRM qua `PUT /api/crm/personal/websites/:id/widget-key`. Yêu cầu phải khớp phiên bản website, token, khóa ký và kết nối khách vừa xem. Quyền mặc định tắt. Mỗi lần cấp tạo mã mới cho đúng một website và một phiên bản kết nối.
+- Widget nhúng trên trang biên tập dùng phiên đăng nhập của website để xin chữ ký. Website cần kiểm tra quyền viết và CSRF trước khi ký. Người có quyền dùng widget có thể sử dụng tín dụng của khách và, nếu được cấp, key riêng của khách. Không gắn widget hoặc cấp chữ ký trên trang công khai.
+- Với kết nối do CRM quản lý, `GET /v1/widget/:site_id/models` chỉ cung cấp mã quyền và model trong `widget_key`. Trang đã xác thực cũng nhận số lượt dịch vụ còn lại khi có gói. Để viết bằng key CRM, gửi `key_mode: "own"`, `widget_key` là mã quyền và đúng model. Cần cả quyền trang còn hạn và chữ ký máy chủ cho nội dung yêu cầu. CRM kiểm tra lại chủ sở hữu, quyền và model trong cùng giao dịch tạo bài. Key và địa chỉ AI không được trả về trình duyệt. Luồng API máy chủ thông thường không nhận mã quyền này.
+- Khóa đăng nhập cá nhân tạm ngừng quyền dùng key CRM. Mở lại tài khoản khôi phục quyền nếu cấu hình vẫn giữ nguyên. Thu hồi token website sẽ chặn cả widget và API của website. Xem [cách cấp và thu hồi quyền](../README.md#viết-bằng-widget-trên-website-cá-nhân).
 
 ### OTP, thiết bị tin cậy và email tài khoản
 

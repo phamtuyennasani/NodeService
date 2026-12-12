@@ -39,7 +39,8 @@ function Connection({ plan, reload }: { plan: PersonalPlan; reload: () => void }
       <Form layout="vertical" form={form} onFinish={update} initialValues={{ base_url: saved?.base_url, model: saved?.model }}>
         <OwnKeyFields label={saved ? 'API key mới' : 'API key riêng'} />
         <Form.Item name="model" label="Model mặc định" rules={modelRules}><Input maxLength={160} placeholder="Ví dụ: gpt-4.1" /></Form.Item>
-        <p className="muted">CRM mã hóa khóa và không hiển thị lại. Thay hoặc xóa khóa chỉ áp dụng cho yêu cầu mới. Lịch đã tạo vẫn dùng kết nối lúc đặt lịch.</p>
+        <p className="muted">CRM mã hóa key và không hiển thị lại. Khi thay hoặc xóa key, lịch đã tạo vẫn dùng kết nối cũ và widget cần được cấp quyền lại.</p>
+        {saved && <p className="muted">Để viết trên website, vào <a href="#websites">Website</a>, chọn tên miền rồi mở <strong>Widget viết bài</strong> để cấp quyền dùng key.</p>}
         {error && <Alert type="error" showIcon title={error} />}
         <Space wrap>
           <Button type="primary" htmlType="submit" loading={saving}>{saved ? 'Cập nhật kết nối' : 'Lưu API key'}</Button>

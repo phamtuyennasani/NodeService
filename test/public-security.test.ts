@@ -8,7 +8,7 @@ import { installErrorHandler } from '../src/api/errors.js'
 import type { Config } from '../src/config.js'
 import type { Database } from '../src/db.js'
 import { digest, seal } from '../src/security.js'
-import { decodeOwnConnection } from '../src/own-connection.js'
+import { decodeOwnConnection, encodeOwnConnection } from '../src/own-connection.js'
 import { siteProofMessage } from '../src/site-proof.js'
 import { buildWidgetPreviewApp } from '../src/widget-preview-app.js'
 import { WIDGET_REQUEST_BODY_LIMIT } from '../src/widget-limits.js'
@@ -627,6 +627,81 @@ test('direct quota widget selects personal or service AI and keeps started resul
   assert.equal(revokedRead.statusCode, 401, revokedRead.body)
   const revokedGrant = await f.app.inject({ url: `/v1/widget/${f.siteId}/models`, headers: f.grant() })
   assert.equal(revokedGrant.statusCode, 401, revokedGrant.body)
+})
+
+test('only the selected signed widget can use the approved CRM key and model without touching credits', async t => {
+  const f = await fixture(t, 20, 'service')
+  const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+  const origin = 'https://example.com'
+  const saved = { id: randomUUID(), model: 'private/model', base_url: 'https://private.example.com/v1',
+    encrypted_key: encodeOwnConnection('secret-ai-key', 'https://private.example.com/v1', f.config.encryptionKey) }
+  const grant = { id: randomUUID(), connection_id: saved.id }
+  Object.assign(f.tables.customers[0], { login: { enabled: true }, personal_ai: saved, monthly_limit: 1, daily_limit: 1 })
+  for (const site of f.tables.sites) Object.assign(site, { proof_required: true, signing_public_key: publicKey })
+  const options = async (site = f.siteId) => {
+    const response = await f.app.inject({ url: `/v1/widget/${site}/models`, headers: f.grant(undefined, origin, site) })
+    assert.equal(response.statusCode, 200, response.body)
+    assert.doesNotMatch(response.body, /encrypted_key|secret-ai-key|private\.example|connection_id|personal_ai/)
+    assert.ok(!response.body.includes(saved.id))
+    return response.json()
+  }
+  const writing = { ...f.writing, key_mode: 'own', model: saved.model, widget_key: grant.id }
+  function send(input: Row, siteId = f.siteId, path = `/v1/widget/${siteId}/previews`, signRequest = true, expires?: number) {
+    const body = JSON.stringify(input)
+    const id = randomUUID()
+    const created = String(Math.floor(Date.now() / 1000))
+    const nonce = randomBytes(16).toString('hex')
+    const site = f.tables.sites.find(row => row._id === siteId)!
+    const api = path === '/v1/article-jobs'
+    const message = siteProofMessage({ id: siteId, token_hash: site.token_hash }, 'POST', path, api ? '' : origin, body, id, '', created, nonce)
+    const signature = sign('sha256', Buffer.from(message), keys.privateKey).toString('base64url')
+    return f.app.inject({ method: 'POST', url: path, payload: body, headers: {
+      ...(api ? f.headers : f.grant(expires, origin, siteId)), 'content-type': 'application/json', 'idempotency-key': id,
+      ...(signRequest ? { 'x-site-proof': `${created}.${nonce}.${signature}` } : {}),
+    } })
+  }
+  assert.equal((await options()).widget_key, undefined)
+  assert.equal((await send(writing)).statusCode, 403)
+  f.tables.sites[0].widget_key = grant
+  assert.deepEqual((await options()).widget_key, { id: grant.id, model: saved.model })
+  assert.equal((await options(f.secondSiteId)).widget_key, undefined)
+  assert.equal((await send(writing, f.secondSiteId)).statusCode, 403)
+  assert.equal((await send(writing, f.siteId, '/v1/article-jobs')).statusCode, 400)
+  assert.equal((await send(writing, f.siteId, undefined, false)).statusCode, 401)
+  assert.equal((await send(writing, f.siteId, undefined, true, Math.floor(Date.now() / 1000) - 2)).statusCode, 401)
+  for (const change of [{ base_url: 'https://different.example.com/v1' }, { api_key: 'other' },
+    { keyAI: 'other' }, { provider: 'openai' }, { key_mode: 'service' }, { key_mode: undefined }]) {
+    assert.equal((await send({ ...writing, ...change })).statusCode, 400)
+  }
+  assert.equal((await send({ ...writing, model: 'different-model' })).statusCode, 403)
+  assert.equal((await send({ ...writing, widget_key: saved.id })).statusCode, 403)
+  assert.equal(f.tables.jobs.length, 0)
+  assert.equal((await send({ ...f.writing, key_mode: 'service' })).statusCode, 202)
+  assert.equal((await options()).credits.month, 0)
+  assert.equal((await send({ ...f.writing, key_mode: 'service' })).statusCode, 429)
+  const created = await send(writing)
+  assert.equal(created.statusCode, 202, created.body)
+  const job = f.tables.jobs.find(job => job._id === created.json().job_id)!
+  assert.equal(job.encrypted_key, saved.encrypted_key)
+  assert.equal(job.key_mode, 'own')
+  assert.equal(f.tables.quota_reservations.length, 1)
+  Object.assign(f.tables.customers[0], { key_mode: 'own' })
+  assert.deepEqual((await options()).data, [])
+  assert.equal((await send(writing)).statusCode, 202)
+  f.tables.customers[0].login.enabled = false
+  assert.equal((await options()).widget_key, undefined)
+  assert.equal((await send(writing)).statusCode, 403)
+  f.tables.customers[0].login.enabled = true
+  // Revocations and rotations committed after the initial request checks take effect too.
+  f.beforeTransaction(() => { delete f.tables.sites[0].widget_key })
+  assert.equal((await send(writing)).statusCode, 403)
+  f.tables.sites[0].widget_key = grant
+  f.beforeTransaction(() => { f.tables.customers[0].personal_ai.id = randomUUID() })
+  assert.equal((await send(writing)).statusCode, 403)
+  assert.equal((await options()).widget_key, undefined)
+  assert.equal(f.tables.jobs.length, 3)
+  assert.equal(f.tables.quota_reservations.length, 1)
 })
 
 test('widget creation is preview-only, validates personal endpoints and checks site changes inside its transaction', async t => {

@@ -128,8 +128,8 @@ export function IntegrationGuide({ website, copy }: { website: Website; copy: (t
           <p>Mở <code>config/crm-ai.php</code> và điền <code>connection</code>. Khi cấp token, CRM có nút <strong>Sao chép connection</strong>. Nếu đã giữ token, thay phần <code>{'<token-website>'}</code> trong mẫu sau. Trang biên tập cần mở trên tên miền <strong>{website.domain}</strong>.</p>
           <pre className="code-block">{laravelConnectionConfig(website.id, '<token-website>')}</pre>
           <Button icon={<CopyOutlined />} onClick={() => void copy(laravelConnectionConfig(website.id, '<token-website>'))}>Sao chép mẫu connection</Button>
-          <p>Đặt <code>middleware</code> trong config theo đăng nhập admin của website, ví dụ <code>['auth:admin']</code> khi dùng guard admin. Tài khoản đã đăng nhập được dùng tính năng AI.</p>
-          <p>Mở trang cấu hình qua <code>route('crm-ai.settings')</code>, mặc định là <code>/crm-ai/settings</code>. Tạo khóa máy chủ rồi đăng ký khóa công khai ở tab <strong>Kết nối API</strong>. Trang này cũng có ba ô <strong>Base URL</strong>, <strong>API key</strong> và <strong>Model</strong>.</p>
+          <p>Đặt <code>middleware</code> để chỉ người có quyền biên tập được dùng AI, ví dụ <code>['auth:admin']</code> khi dùng guard admin. Nếu website cho phép khách truy cập tự đăng ký, hãy giới hạn quyền ở cả trang biên tập và các route của bộ tích hợp.</p>
+          <p>Mở trang cấu hình qua <code>route('crm-ai.settings')</code>, mặc định là <code>/crm-ai/settings</code>. Tạo khóa máy chủ rồi đăng ký khóa công khai ở tab <strong>Kết nối API</strong>. Chỉ điền <strong>Base URL</strong>, <strong>API key</strong> và <strong>Model</strong> nếu muốn lưu thêm kết nối riêng tại website.</p>
 
           <h3>Gắn vị trí nút trong form bài viết</h3>
           <p>Đặt ID form là <code>news-main-form</code>, có <code>@csrf</code>, rồi chép dòng sau cạnh nút lưu.</p>
@@ -206,7 +206,7 @@ export function IntegrationGuide({ website, copy }: { website: Website; copy: (t
         Đa ngôn ngữ và nhóm bài gốc có ví dụ trong <code>docs/multilingual.md</code> và <code>docs/article-groups.md</code> của ZIP.</p>
       <p>Để tự CSS nút viết bài, thêm <code>{"'customStyle' => true"}</code> vào options của <code>{'$widget->render()'}</code>,
         rồi CSS class <code>.crm-ai-launch</code> trong stylesheet website. Có thể thêm <code>{"'customClass' => 'btn btn-primary'"}</code> để gắn thêm class. Popup vẫn dùng CSS riêng.</p>
-      <p>Để dùng key AI riêng, tạo ba ô Base URL, API key và Model trong admin, lưu bằng <code>CredentialsStore</code>,
+      <p>Nếu muốn lưu thêm key AI tại website, tạo ba ô Base URL, API key và Model trong admin, lưu bằng <code>CredentialsStore</code>,
         truyền <code>{'$credentials->read()'}</code> vào widget như file mẫu. README có ví dụ lưu kèm kiểm tra đăng nhập và CSRF của website.</p>
       <h3>Cập nhật bộ PHP</h3>
       <p>Sao lưu rồi thay mã thư viện bằng ZIP mới. Giữ config, token, khóa ký, khóa mã hóa và dữ liệu trong thư mục private;

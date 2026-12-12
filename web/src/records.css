@@ -225,3 +225,7 @@
   .record-panel .record-more-filters .ant-select { min-width: 0; flex: 1 1 130px; }
   .quota-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.widget-access { margin-bottom: 18px; overflow-wrap: anywhere; }
+.widget-access h3 { margin: 0 0 8px; font-size: 1rem; }
+.widget-access p { margin: 0 0 12px; line-height: 1.55; }
+.widget-access .ant-alert { margin-bottom: 12px; }

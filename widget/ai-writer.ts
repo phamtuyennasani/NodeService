@@ -323,6 +323,10 @@ function mount(config: Config) {
       <form class="requirements">
         <div class="form-intro"><span class="step-mark">01</span><div><strong>Định hướng bài viết</strong><small>Chọn model và mô tả nội dung cần triển khai.</small></div></div>
         <label class="own-key-option" hidden><input class="own-key-toggle" type="checkbox"><span>Dùng key riêng</span></label>
+        <label class="field private-source" hidden>Kết nối riêng<select>
+          <option value="site">Key trên website</option>
+          <option value="crm">Key đã lưu trong CRM</option>
+        </select></label>
         <div class="language-field" role="group" aria-labelledby="ai-language-label" hidden>
           <div class="language-source"><span id="ai-language-label" class="language-label">Ngôn ngữ bản gốc</span>
             <span class="source-language"><span class="source-language-name"></span><span class="language-code"></span></span>
@@ -426,6 +430,11 @@ function mount(config: Config) {
   const intro = select<HTMLElement>('.form-intro small');
   const ownKeyOption = select<HTMLLabelElement>('.own-key-option');
   const ownKeyToggle = select<HTMLInputElement>('.own-key-toggle');
+  const privateSource = select<HTMLLabelElement>('.private-source');
+  const privateSelect = select<HTMLSelectElement>('.private-source select');
+  let widgetKey: { id: string; model: string } | undefined;
+  let credits: { active: boolean; today: number; month: number } | undefined;
+  let serviceProblem = '';
   let websiteKeyMode = keyMode;
   let personalModel = personalCredentials?.model ?? '';
   let personalAvailable = Boolean(personalCredentials);
@@ -479,7 +488,7 @@ function mount(config: Config) {
   select<HTMLInputElement>('[name="length"]').value = String(config.defaults?.length ?? 800);
   select<HTMLTextAreaElement>('[name="instructions"]').value = config.defaults?.instructions ?? '';
   useResearch.checked = config.defaults?.use_research ?? true;
-  const searchable = Array.from(form.querySelectorAll('select'), searchableSelect);
+  const searchable = Array.from(form.querySelectorAll<HTMLSelectElement>('select[name]'), searchableSelect);
 
   let pending: { body: string; id: string; jobId?: string; readToken?: string } | undefined;
   let controller: AbortController | undefined;
@@ -514,20 +523,33 @@ function mount(config: Config) {
     form.setAttribute('aria-busy', String(busy));
   }
 
+  // A site-supplied key and a CRM authorization are distinct sources. Never
+  // include one source's credentials when the editor selects the other.
+  function selectedWidgetKey() {
+    return keyMode === 'own' && (!personalCredentials || privateSelect.value === 'crm') ? widgetKey : undefined;
+  }
+
   function updateKeyChoice() {
     keyMode = websiteKeyMode === 'own' || ownKeyToggle.checked ? 'own' : 'service';
     ownKeyOption.hidden = !catalogReady || websiteKeyMode === 'own' || !personalAvailable;
+    privateSource.hidden = !catalogReady || keyMode !== 'own' || !widgetKey || !personalCredentials;
     modelLabel.hidden = !catalogReady || keyMode === 'own';
-    intro.textContent = keyMode === 'own' ? 'Mô tả nội dung cần triển khai.' : 'Chọn model và mô tả nội dung cần triển khai.';
+    const selected = selectedWidgetKey();
+    if (selected) intro.textContent = `Key đã lưu trong CRM · ${selected.model} · Không trừ tín dụng.`;
+    else if (keyMode === 'own') intro.textContent = personalCredentials && (credits || widgetKey)
+      ? 'Key trên website · Không trừ tín dụng.' : 'Mô tả nội dung cần triển khai.';
+    else if (credits) intro.textContent = serviceProblem || `Tín dụng CRM · Còn ${credits.month} bài trong tháng, ${credits.today} lượt hôm nay.`;
+    else intro.textContent = 'Chọn model và mô tả nội dung cần triển khai.';
     // Keep the allocated model selection intact when switching to a private key.
     model.required = keyMode !== 'own';
     if (model instanceof HTMLSelectElement) model.disabled = !catalogReady || keyMode === 'own' || !serviceAvailable;
     updateSubmit();
   }
   ownKeyToggle.onchange = () => {
-    setStatus(keyMode !== 'own' && ownKeyToggle.checked ? '' : !serviceAvailable ? 'Website chưa có model được cấp.' : '', !serviceAvailable && !ownKeyToggle.checked);
+    setStatus(ownKeyToggle.checked || credits ? '' : serviceProblem, !serviceAvailable && !ownKeyToggle.checked);
     updateKeyChoice();
   };
+  privateSelect.onchange = updateKeyChoice;
 
   function clearWritingTimer() {
     window.clearInterval(writingTimer);
@@ -574,6 +596,12 @@ function mount(config: Config) {
     catalogRequest = loading;
     catalogReady = false;
     ownKeyToggle.checked = false;
+    privateSource.hidden = true;
+    privateSelect.value = 'site';
+    widgetKey = undefined;
+    credits = undefined;
+    serviceProblem = '';
+    intro.textContent = 'Đang kiểm tra nguồn viết bài…';
     ownKeyOption.hidden = true;
     menu.replaceChildren(new Option('Đang tải danh sách model…', ''));
     menu.disabled = true;
@@ -593,7 +621,10 @@ function mount(config: Config) {
       websiteKeyMode = response.key_mode ?? configuredKeyMode(config) ?? 'service';
       personalModel = personalCredentials?.model ?? (typeof response.own_model === 'string' ? response.own_model.trim() :
         typeof response.model === 'string' ? response.model.trim() : '');
-      personalAvailable = grant ? Boolean(personalCredentials) : Boolean(personalCredentials) ||
+      if (grant && proofRequired && typeof response.widget_key?.id === 'string' && response.widget_key.id &&
+          typeof response.widget_key.model === 'string' && response.widget_key.model) widgetKey = response.widget_key;
+      if (grant && websiteKeyMode === 'service') credits = response.credits;
+      personalAvailable = grant ? Boolean(personalCredentials || widgetKey) : Boolean(personalCredentials) ||
         (response.has_own_credentials === true || websiteKeyMode === 'own' && response.own_key_configured !== false) && Boolean(personalModel);
       explicitChoice = Boolean(grant) || websiteKeyMode === 'service' && personalAvailable;
       if (websiteKeyMode === 'own') {
@@ -602,7 +633,9 @@ function mount(config: Config) {
         serviceAvailable = false;
         menu.replaceChildren(new Option(personalModel, personalModel));
         updateKeyChoice();
-        if (!personalAvailable) setStatus('Website dùng key riêng. Quản trị viên cần cấu hình Base URL, API key và model ở backend Laravel.', true);
+        if (!personalAvailable) setStatus(grant
+          ? 'Cấu hình key riêng trên website hoặc cho phép widget dùng key trong CRM ở mục Website → Widget viết bài.'
+          : 'Website dùng key riêng. Quản trị viên cần cấu hình Base URL, API key và model ở backend Laravel.', true);
         return;
       }
       const options = response.data.map((row: { model?: unknown; display_name?: unknown; provider_display_name?: unknown } | null) => {
@@ -616,18 +649,23 @@ function mount(config: Config) {
       catalogReady = true;
       showLaunch();
       menu.replaceChildren(...options);
-      serviceAvailable = options.length > 0;
+      serviceProblem = credits && !credits.active ? 'Gói tín dụng chưa có hiệu lực hoặc đã hết hạn.'
+        : credits && !credits.month ? 'Đã hết tín dụng tháng này.'
+        : credits && !credits.today ? 'Đã hết lượt viết hôm nay.'
+        : !options.length ? 'Website chưa có model được cấp.' : '';
+      serviceAvailable = !serviceProblem;
       if (options.length) {
         if (selected && options.some((option: HTMLOptionElement) => option.value === selected)) menu.value = selected;
         menu.disabled = false;
       } else {
         menu.add(new Option('Website chưa có model được cấp.', ''));
-        setStatus('Website chưa có model được cấp.', true);
       }
+      if (serviceProblem && !credits) setStatus(serviceProblem, true);
       updateKeyChoice();
     } catch (error) {
       if (!loading.signal.aborted) {
         catalogReady = false;
+        intro.textContent = 'Chưa xác nhận được nguồn viết bài.';
         personalAvailable = false;
         ownKeyOption.hidden = true;
         modelLabel.hidden = keyMode === 'own';
@@ -920,11 +958,12 @@ function mount(config: Config) {
     if (submit.disabled || drafts.size) return;
     const data = new FormData(form);
     const body = Object.fromEntries([...data].map(([name, value]) => [name, String(value).trim()]));
+    const selected = selectedWidgetKey();
     const requestBody: Record<string, string | number> = {
       ...body,
-      ...(keyMode === 'own' && personalCredentials ? personalCredentials : {}),
+      ...(selected ? { widget_key: selected.id } : keyMode === 'own' && personalCredentials ? personalCredentials : {}),
       ...(explicitChoice ? { key_mode: keyMode ?? 'service' } : {}),
-      model: keyMode === 'own' ? personalModel : body.model,
+      model: selected?.model ?? (keyMode === 'own' ? personalModel : body.model),
       length: Number(body.length),
     };
     if (body.instructions.length > 4000) {
@@ -936,7 +975,7 @@ function mount(config: Config) {
       setStatus('Hãy nhập đủ thông tin bài viết.', true);
       return;
     }
-    if (keyMode !== 'own' || !personalCredentials) {
+    if (keyMode !== 'own' || !personalCredentials || selected) {
       delete requestBody.provider;
       delete requestBody.base_url;
       delete requestBody.api_key;

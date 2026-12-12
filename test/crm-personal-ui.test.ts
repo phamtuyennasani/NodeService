@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import test from 'node:test'
 import { build } from 'esbuild'
 import type { HTTPMethods } from 'fastify'
@@ -9,9 +9,13 @@ import { buildApp } from '../src/app.js'
 import { loadConfig } from '../src/config.js'
 import { collection, connect } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
-import { hashPassword } from '../src/security.js'
+import { digest, hashPassword } from '../src/security.js'
+import { widgetSignature } from '../src/widget-access.js'
+import { siteProofMessage } from '../src/site-proof.js'
+import { effectiveConfig } from '../src/runtime-settings.js'
+import { runWriterOnce } from '../src/worker/writer.js'
 
-test('customer CRM: provision, OTP login, own website, saved key, credits and scheduled publication', {
+test('customer CRM: provision, OTP login, own website, widget downloads and writing without a CRM session, credits and scheduled publication', {
   skip: !process.env.CRM_TEST_MONGODB_URI, timeout: 120_000,
 }, async t => {
   const name = 'crm_personal_test_' + randomBytes(10).toString('hex')
@@ -34,10 +38,11 @@ test('customer CRM: provision, OTP login, own website, saved key, credits and sc
     }, close() {},
   }))
   const origin = 'http://localhost:3280'
-  const app = await buildApp(db, { ...loadConfig(), origin, production: false, secureCookies: false, mongodbDatabase: name,
+  const config = { ...loadConfig(), origin, production: false, secureCookies: false, mongodbDatabase: name,
     encryptionKey: randomBytes(32), serviceKeys: { openai: 'test-service', anthropic: undefined, xai: undefined, 'openai-compatible': undefined },
     mail: { host: 'test.example.test', secure: true, port: 465, from: 'sender@example.test', allowInsecureLocal: false },
-  }, false)
+  }
+  const app = await buildApp(db, config, false)
   t.after(() => app.close())
   const { outputFiles } = await build({
     entryPoints: ['web/src/main.tsx'], bundle: true, format: 'iife', platform: 'browser', jsx: 'automatic',
@@ -66,7 +71,7 @@ test('customer CRM: provision, OTP login, own website, saved key, credits and sc
       if (response.statusCode >= 400 && url.pathname !== '/api/crm/session/bootstrap') errors.push(url.pathname + ' ' + response.statusCode)
       const cookie = response.headers['set-cookie']
       return route.fulfill({
-        status: response.statusCode, contentType: 'application/json', body: response.body,
+        status: response.statusCode, contentType: String(response.headers['content-type'] ?? 'application/json'), body: response.rawPayload,
         headers: cookie ? { 'set-cookie': String(cookie) } : {},
       })
     })
@@ -123,16 +128,18 @@ test('customer CRM: provision, OTP login, own website, saved key, credits and sc
   await page.getByLabel('Model mặc định', { exact: true }).fill('test-1')
   await page.getByRole('button', { name: 'Lưu API key' }).click()
   await page.getByText('Đang dùng test-1').waitFor()
-  await page.getByRole('button', { name: 'Về bài viết' }).click()
+  await checkWidgetOnWebsite()
+  await page.locator('.crm-sidebar').getByRole('link', { name: 'Bài viết & lịch đăng' }).click()
   await page.getByRole('button', { name: 'Viết bài ngay' }).click()
   await select(page, 'Website', 'Góc bếp')
   await modal.getByText('Key đã lưu', { exact: true }).click()
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Cách nấu cơm')
   await modal.getByRole('button', { name: 'Viết bài ngay' }).click()
   await page.getByText('Cách nấu cơm', { exact: true }).waitFor()
-  assert.equal(await collection(db, 'quota_reservations').countDocuments({}), 0)
+  assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'used' }), 1)
+  assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'reserved' }), 0)
   await page.reload()
-  await page.getByText('5 / 5 bài còn lại').waitFor()
+  await page.getByText('4 / 5 bài còn lại').waitFor()
   if (process.env.CRM_PERSONAL_SCREENSHOTS) await page.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/personal.png' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Lên lịch đăng' }).click()
@@ -151,8 +158,123 @@ test('customer CRM: provision, OTP login, own website, saved key, credits and sc
   await select(page, 'Website', 'Góc bếp')
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Bài dùng tín dụng')
   await modal.getByRole('button', { name: 'Viết bài ngay' }).click()
-  await page.getByText('4 / 5 bài còn lại').waitFor()
+  await page.getByText('3 / 5 bài còn lại').waitFor()
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'reserved' }), 1)
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'released' }), 1)
   assert.deepEqual(errors, [])
+
+  // The editor is a different browser context with no CRM session or bearer credentials.
+  async function checkWidgetOnWebsite() {
+    const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    await page.locator('.crm-sidebar').getByRole('link', { name: 'Website', exact: true }).click()
+    await page.getByRole('button', { name: /^Góc bếp/ }).click()
+    const drawer = page.locator('.ant-drawer')
+    await drawer.getByRole('button', { name: /Cấp token/ }).click()
+    await page.getByRole('button', { name: 'Cấp token website', exact: true }).click()
+    const token = await modal.locator('input[readonly]').last().inputValue()
+    await modal.locator('.ant-modal-footer').getByRole('button', { name: 'Đóng', exact: true }).click()
+    await drawer.getByRole('button', { name: 'Đăng ký khóa ký' }).click()
+    await page.getByLabel('Khóa công khai máy chủ').fill(publicKey)
+    await page.getByRole('button', { name: 'Xác nhận khóa ký' }).click()
+    await drawer.getByText('Đã đăng ký khóa ký').waitFor()
+    await drawer.getByRole('tab', { name: 'Widget viết bài' }).click()
+    for (const name of ['Laravel', 'PHP thuần']) {
+      await drawer.getByRole('tab', { name, exact: true }).click()
+      const download = page.waitForEvent('download')
+      await drawer.getByRole('button', { name: 'Tải ZIP ' + name }).click()
+      const zip = await download
+      assert.match(zip.suggestedFilename(), /\.zip$/)
+      const stream = await zip.createReadStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      assert.equal(Buffer.concat(chunks).subarray(0, 4).toString('hex'), '504b0304')
+    }
+    await drawer.getByRole('button', { name: 'Cho widget dùng key CRM' }).click()
+    await page.getByRole('button', { name: 'Cho phép', exact: true }).click()
+    await drawer.getByRole('button', { name: 'Tắt quyền dùng key CRM' }).waitFor()
+    if (process.env.CRM_PERSONAL_SCREENSHOTS) await page.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/permission.png' })
+
+    const site = await collection(db, 'sites').findOne({ domain: 'bep.example.com' })
+    assert.equal(digest(token), site!.token_hash)
+    const siteId = site!._id
+    const editorOrigin = 'https://bep.example.com'
+    const crm = 'https://crm.example.com'
+    const path = `/v1/widget/${siteId}/previews`
+    const expires = String(Math.floor(Date.now() / 1000) + 600)
+    const signature = widgetSignature(digest(token), siteId, editorOrigin, expires)
+    const editor = await browser.newPage({ reducedMotion: 'reduce' })
+    editor.setDefaultTimeout(12_000)
+    const runtime = await effectiveConfig(db, config)
+    const usedKeys: string[] = []
+    editor.on('pageerror', error => errors.push(error.message))
+    await editor.route('**/*', async route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.origin === editorOrigin && url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+        <meta charset="utf-8"><form id="article"><input name="title"><textarea name="body"></textarea><span id="tools"></span></form>
+        <script src="${crm}/widget/v1/ai-writer.js?site=${siteId}&expires=${expires}&signature=${signature}" data-csrf-token="editor-csrf" data-authorize-url="/authorize"></script>
+        <script>AIWriter.mount({ mount: '#tools', form: '#article', fields: {Title: '[name=title]', Content: '[name=body]'} })</script>` })
+      const headers = await req.allHeaders()
+      if (url.origin === editorOrigin && url.pathname === '/authorize') {
+        assert.equal(headers['x-csrf-token'], 'editor-csrf')
+        const { id, body } = req.postDataJSON()
+        assert.doesNotMatch(body, /api_key|base_url|browser-fixture-key|ai\.example\.com/)
+        const nonce = randomBytes(16).toString('hex')
+        const time = String(Math.floor(Date.now() / 1000))
+        const data = siteProofMessage({ id: siteId, token_hash: digest(token) }, 'POST', path, editorOrigin, body, id, '', time, nonce)
+        return route.fulfill({ json: { proof: time + '.' + nonce + '.' + sign('sha256', Buffer.from(data), keys.privateKey).toString('base64url') } })
+      }
+      assert.equal(url.origin, crm)
+      assert.equal(headers.cookie, undefined)
+      assert.equal(headers.authorization, undefined)
+      const response = await app.inject({ method: req.method() as HTTPMethods, url: url.pathname + url.search,
+        headers, payload: req.postData() ?? undefined })
+      assert.ok(response.statusCode < 400, url.pathname + ' ' + response.statusCode)
+      assert.doesNotMatch(response.body, /browser-fixture-key|ai\.example\.com|encrypted_key/)
+      if (req.method() === 'POST') {
+        assert.equal(url.pathname, path)
+        assert.ok(await runWriterOnce(db, runtime, {
+          async outline() { throw new Error('Fixture') },
+          async generate(input) {
+            usedKeys.push(input.key)
+            return { model: input.model, usage: null, responseId: null, article: {
+              Title: 'Món ngon', Slug: 'mon-ngon', Content: '<p>Công thức</p>', Desc: 'Bếp', Description: 'Món ngon', Keywords: ['bếp'],
+            } }
+          },
+          async repair() { throw new Error('Fixture') },
+        }))
+      }
+      return route.fulfill({ status: response.statusCode, body: response.rawPayload, headers: Object.fromEntries(
+        Object.entries(response.headers).filter(([key]) => key.startsWith('access-control') || key === 'content-type').map(([k, v]) => [k, String(v)])) })
+    })
+    await editor.goto(editorOrigin)
+    const dialog = editor.getByRole('dialog')
+    for (const useKey of [true, false]) {
+      await editor.getByRole('button', { name: 'Viết bài AI' }).click()
+      await dialog.getByText(/Tín dụng CRM · Còn 5 bài/).waitFor()
+      if (useKey) {
+        await dialog.getByRole('checkbox', { name: 'Dùng key riêng' }).check()
+        await dialog.getByText(/Key đã lưu trong CRM · test-1/).waitFor()
+      }
+      await dialog.getByLabel('Từ khóa', { exact: true }).fill(useKey ? 'Bếp gia đình' : 'Nấu ăn')
+      await dialog.getByRole('checkbox', { name: /dữ liệu tìm kiếm/ }).uncheck()
+      if (useKey && process.env.CRM_PERSONAL_SCREENSHOTS) await editor.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/editor.png' })
+      await dialog.getByRole('button', { name: 'Viết ngay' }).click()
+      await dialog.getByRole('button', { name: 'Áp dụng' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await editor.locator('[name=title]').inputValue(), 'Món ngon')
+      assert.match(await editor.locator('[name=body]').inputValue(), /Công thức/)
+      assert.equal(await collection(db, 'quota_reservations').countDocuments({}), useKey ? 0 : 1)
+    }
+    assert.deepEqual(usedKeys, ['browser-fixture-key', 'test-service'])
+    await drawer.getByRole('button', { name: 'Tắt quyền dùng key CRM' }).click()
+    await page.getByRole('button', { name: 'Tắt quyền', exact: true }).click()
+    await drawer.getByRole('button', { name: 'Cho widget dùng key CRM' }).waitFor()
+    await editor.getByRole('button', { name: 'Viết bài AI' }).click()
+    await dialog.getByText(/Tín dụng CRM · Còn 4 bài/).waitFor()
+    assert.equal(await dialog.getByRole('checkbox', { name: 'Dùng key riêng' }).isVisible(), false)
+    await editor.close()
+    await page.locator('.ant-drawer-close').click()
+  }
 })

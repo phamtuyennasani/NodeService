@@ -108,7 +108,7 @@ Xóa bài đã hoàn tất không hoàn lại lượt viết đã dùng trong k�
 1. Root hoặc đối tác vào **Khách hàng → Thêm khách hàng**. Với khách có sẵn, mở **Chỉnh sửa**. Xác nhận địa chỉ email đúng chủ sở hữu trước khi đánh dấu **Cấp tài khoản CRM cá nhân**, nhập tên đăng nhập và mật khẩu ban đầu từ 12 đến 256 ký tự. Tên đăng nhập và email nhận OTP phải duy nhất trong toàn CRM.
 2. Trong **Gói viết bài**, chọn **Chỉ dùng API key riêng** hoặc **Cấp tín dụng tháng và cho phép dùng API key riêng**. Khi cấp tín dụng, nhập số bài/tháng và chọn ít nhất một model đã bật. Quản trị viên cần cấu hình key dịch vụ của model trong **Nhà cung cấp AI** của cùng nhóm. Để trống số bài/ngày để khách có thể dùng toàn bộ số còn lại trong tháng. Có thể giới hạn thêm độ dài và thời gian hiệu lực.
 3. Lưu hồ sơ và chuyển thông tin đăng nhập cho khách qua kênh riêng. Khách đăng nhập cùng địa chỉ CRM, xác minh OTP trên thiết bị mới rồi đổi mật khẩu trong menu tài khoản. Hệ thống cần SMTP của nhóm hoặc SMTP mặc định của root.
-4. Khi sửa hồ sơ, bỏ chọn **Cho phép đăng nhập CRM** để khóa tài khoản hoặc nhập mật khẩu mới để đặt lại. Hai thao tác này thu hồi phiên và thiết bị tin cậy. Khóa đăng nhập chỉ ngăn truy cập CRM. Các lịch đã tạo và token website vẫn có hiệu lực. Nếu muốn ngừng các lịch hoặc kết nối, hãy hủy lịch hoặc thu hồi token tương ứng. Khách tự đổi email nhận OTP trong **Tài khoản**. Sửa email liên hệ trong hồ sơ khách hàng sẽ giữ nguyên email đăng nhập.
+4. Khi sửa hồ sơ, bỏ chọn **Cho phép đăng nhập CRM** để khóa tài khoản hoặc nhập mật khẩu mới để đặt lại. Hai thao tác này thu hồi phiên và thiết bị tin cậy. Khóa đăng nhập ngăn truy cập CRM và tạm dừng quyền dùng key đã lưu trong CRM trên widget. Các lịch đã tạo và token website vẫn có hiệu lực. Nếu muốn ngừng các lịch hoặc kết nối, hãy hủy lịch hoặc thu hồi token tương ứng. Khách tự đổi email nhận OTP trong **Tài khoản**. Sửa email liên hệ trong hồ sơ khách hàng sẽ giữ nguyên email đăng nhập.
 
 Vai trò `customer` chỉ được phép dùng các chức năng cá nhân trong nhóm đã cấp tài khoản. Hồ sơ cũ không tự có quyền đăng nhập. Tạo tài khoản cho hồ sơ cũ sẽ cho phép khách quản lý cả website và xem các bài hiện có của hồ sơ đó. Khi quản trị viên chuyển quyền sở hữu một website chưa có lịch sử qua API, hệ thống thu hồi các khóa cũ. Chủ mới cần thiết lập lại kết nối.
 
@@ -120,6 +120,18 @@ Vai trò `customer` chỉ được phép dùng các chức năng cá nhân trong
 - Một bài dùng tín dụng giữ một lượt khi tạo yêu cầu, tính theo tháng và ngày hẹn ở Việt Nam (UTC+7). Viết thành công sẽ dùng lượt đó. Hủy trước khi viết hoặc lỗi viết cuối cùng sẽ trả lượt. Lỗi giao bài không hoàn lại lượt viết. Dùng key riêng không trừ tín dụng.
 - Với **Lên lịch đăng**, worker có thể bắt đầu chuẩn bị bài trước tối đa 15 phút và chỉ giao bài từ giờ đã chọn. Nếu bài chưa xong, CRM gửi khi hoàn tất. Mở chi tiết để hủy lịch. Sau khi bắt đầu viết, có thể hủy việc giao trước lần gửi đầu tiên, bài viết thành công vẫn tính lượt. Các lịch viết cũ của quản trị viên và API website tiếp tục bắt đầu viết vào giờ hẹn.
 - Website quyết định việc xuất bản. Trạng thái **Đã giao** xác nhận website đã lưu bài và trả mã bài. Nếu website chỉ hỗ trợ bản nháp, bài vẫn chờ duyệt ở đó.
+
+### Viết bằng widget trên website cá nhân
+
+Khách chỉ cần vào CRM khi thiết lập hoặc đổi quyền. Sau đó, biên tập viên đăng nhập hệ quản trị của website và bấm **Viết bài AI** ngay trong form. Widget không cần phiên CRM, URL webhook hay khóa webhook.
+
+1. Trong **Website**, chọn đúng tên miền trang biên tập, mở **Widget viết bài** và tải ZIP Laravel hoặc PHP thuần. Cài theo hướng dẫn ngay trong tab này.
+2. Trong **Kết nối API**, cấp token và lưu trên máy chủ website. Tạo cặp khóa trên máy chủ rồi bấm **Đăng ký khóa ký** để đăng ký khóa công khai. Giới hạn trang biên tập và các route tích hợp, đặc biệt route cấp chữ ký, cho người được phép dùng AI của website.
+3. Nếu được cấp tín dụng, widget dùng chung số bài còn lại trong ngày và trong tháng với CRM và các website khác của khách. Mỗi bản gốc hoặc bản dịch dùng tín dụng tính một lượt khi viết thành công. Hết lượt thì widget chờ người dùng chọn key riêng.
+4. Để dùng key cá nhân mà không chuyển key cho website, lưu kết nối ở **API key riêng**, vào **Website → chọn website → Widget viết bài → Cho widget dùng key CRM**. Xác nhận tên miền và model. Tùy chọn này mặc định tắt. Tất cả biên tập viên được website cho phép sử dụng widget có thể phát sinh chi phí qua key này.
+5. Trong widget, chọn **Dùng key riêng** nếu muốn dùng key thay cho tín dụng. Nếu tài khoản chỉ được dùng key riêng, widget dùng nguồn này ngay. Nếu có cả key tại website và key CRM, chọn **Kết nối riêng** để phân biệt. Nút **Áp dụng** điền bài vào form, biên tập viên lưu hoặc đăng bằng chức năng của website.
+
+Bấm **Tắt quyền dùng key CRM** để ngừng cho website dùng key đã lưu. Đổi tên miền, đổi hoặc thu hồi token, đổi khóa ký, thay hoặc xóa kết nối AI cũng làm mất quyền đó. Mở lại widget để cập nhật. Bài đã nhận trước đó tiếp tục xử lý. Để ngắt cả widget và API của website, chọn **Kết nối API → Thu hồi token**.
 
 ## Tài khoản đối tác
 
@@ -144,7 +156,7 @@ Các vai trò `all`, `api`, `writer`, `webhook` tự phát hiện nhóm mới ho
 
 ## Tích hợp Laravel và PHP thuần
 
-Trong **Website → chọn website → Hướng dẫn tích hợp**, CRM hiển thị phiên bản, đoạn cấu hình mẫu và nút tải ZIP cho hai bộ sau.
+Chọn website trong CRM rồi mở **Hướng dẫn tích hợp** với tài khoản quản trị hoặc **Widget viết bài** với tài khoản cá nhân. CRM hiển thị phiên bản, đoạn cấu hình mẫu và nút tải ZIP cho hai bộ sau.
 
 - **Laravel 10–13** dùng bộ chép file vào ứng dụng và chỉnh `AIConfig` theo form biên tập. [Hướng dẫn bộ Laravel](integrations/laravel-upload/README.md)
 - **PHP thuần 8.2+** dùng Composer hoặc autoloader trong ZIP, có HTTP client tự ký, helper widget và trang mẫu. [Hướng dẫn bộ PHP thuần](packages/php-crm-ai/README.md)
@@ -195,7 +207,7 @@ Mẫu dữ liệu tạo lịch cho khách dùng gói dịch vụ
 
 `use_research` là tùy chọn boolean trong payload tạo yêu cầu và dời lịch. Khi tạo mới, bỏ qua trường này sẽ dùng `true`. Khi sửa hoặc dời lịch, bỏ qua trường này sẽ giữ lựa chọn hiện tại. Yêu cầu viết lại kế thừa lựa chọn của bài nguồn.
 
-Với key riêng, website cấu hình **Base URL, API key, Model** trong quản trị Laravel. Backend gửi `base_url`, `api_key` và `model`; CRM luôn dùng chuẩn **OpenAI Compatible**, không cần tạo provider/model trong CRM. Base URL HTTPS công khai dài tối đa 500 ký tự, ví dụ `https://api.example.com/v1`, không có tài khoản/query/fragment và không thêm `/chat/completions`. Model là mã API thực tế của nhà cung cấp. Trường `keyAI` cũ vẫn được hỗ trợ thay `api_key`, nhưng yêu cầu mới vẫn cần Base URL. Kết nối gửi qua API website chỉ dùng theo từng yêu cầu và không tính chi phí dịch vụ. Tài khoản cá nhân có thể lưu riêng một kết nối trong CRM. API website không đọc hoặc sử dụng được kết nối đã lưu này. Để worker chạy bất đồng bộ và theo lịch, endpoint và key được mã hóa cùng nhau trong `jobs.encrypted_key` cho đến khi job kết thúc hoặc bị hủy. Sửa lịch giữ kết nối cũ nếu không gửi thay đổi; đổi Base URL phải nhập lại key. Job cũ đã xếp hàng trước nâng cấp vẫn được worker xử lý theo cấu hình cũ.
+Với key riêng, website cấu hình **Base URL, API key, Model** trong quản trị Laravel. Backend gửi `base_url`, `api_key` và `model`; CRM luôn dùng chuẩn **OpenAI Compatible**, không cần tạo provider/model trong CRM. Base URL HTTPS công khai dài tối đa 500 ký tự, ví dụ `https://api.example.com/v1`, không có tài khoản/query/fragment và không thêm `/chat/completions`. Model là mã API thực tế của nhà cung cấp. Trường `keyAI` cũ vẫn được hỗ trợ thay `api_key`, nhưng yêu cầu mới vẫn cần Base URL. Kết nối gửi qua API website chỉ dùng theo từng yêu cầu và không tính chi phí dịch vụ. Tài khoản cá nhân có thể lưu riêng một kết nối trong CRM. API máy chủ của website không có quyền đọc hoặc dùng key đã lưu trong CRM. Widget đã được chính khách cấp quyền có thể yêu cầu viết bằng model đã chọn, xem [hướng dẫn widget cá nhân](#viết-bằng-widget-trên-website-cá-nhân). Để worker chạy bất đồng bộ và theo lịch, endpoint và key được mã hóa cùng nhau trong `jobs.encrypted_key` cho đến khi job kết thúc hoặc bị hủy. Sửa lịch giữ kết nối cũ nếu không gửi thay đổi; đổi Base URL phải nhập lại key. Job cũ đã xếp hàng trước nâng cấp vẫn được worker xử lý theo cấu hình cũ.
 
 Với key dịch vụ, đặt đơn giá theo **VND trên một triệu token** và chọn mốc hiệu lực trong CRM. Dịch vụ giữ đơn giá VND đã nhập và dùng tỷ giá trong **Cài đặt** tại thời điểm lưu để quy đổi sang USD phục vụ tính chi phí; các phiên bản giá cũ giữ nguyên tỷ giá đã ghi. Giá đồng bộ từ nhà cung cấp được quy đổi theo tỷ giá đang cấu hình. Khi xAI trả chi phí theo request, dịch vụ ghi nhận chi phí đó. Nếu thiếu usage hoặc biểu giá, chi phí chưa xác định và không được coi là miễn phí; hệ thống không tạo cảnh báo hoặc quy trình đối soát.
 
@@ -254,7 +266,7 @@ Với `article.failed`, body chứa `{ "error": { "code": "...", "message": "...
 
 ## Gắn widget vào trang biên tập
 
-Trang biên tập tải script từ CRM bằng URL đã ký, sau đó gọi CRM trực tiếp để lấy model, tạo yêu cầu viết và xem kết quả. CRM xử lý bằng cùng worker với **Viết bài ngay** trong mục **Yêu cầu viết**. Lấy đoạn nhúng tương ứng trong tab **Hướng dẫn tích hợp** của website.
+Trang biên tập tải script từ CRM bằng URL đã ký, sau đó gọi CRM trực tiếp để lấy model, tạo yêu cầu viết và xem kết quả. CRM xử lý bằng cùng worker với **Viết bài ngay** trong mục **Yêu cầu viết**. Lấy đoạn nhúng trong tab **Hướng dẫn tích hợp** hoặc **Widget viết bài** của website.
 
 Bộ [Laravel dạng chép file](integrations/laravel-upload/README.md) dùng kết nối trong `config/crm-ai.php` và AIConfig tại `resources/views/admin/layouts/js.blade.php`. Mỗi website điều chỉnh mapping theo form của mình, gồm hỗ trợ CKEditor, trường đa ngôn ngữ và tùy chọn `customStyle`, `customClass` cho nút viết bài. CRM sinh đoạn hướng dẫn JS từ chính file mẫu khi build.
 
@@ -318,7 +330,7 @@ Với ứng dụng chọn dùng package Composer [nodeservice/laravel-crm-ai](pa
 
 Website có hạn mức được chọn model CRM cấp. Khi cấu hình đủ **Base URL**, **API key** và **Model** trong setting website, người viết có thể chọn **Dùng key riêng**. Lượt dùng key riêng kết nối theo chuẩn OpenAI Compatible và không trừ hạn mức hay tính chi phí CRM. Website chỉ được dùng key riêng luôn lấy model từ setting.
 
-Backend website giữ site token và khóa ký riêng, tạo URL script đã ký và cấp chữ ký cho từng yêu cầu viết của widget. Luồng trực tiếp truyền key AI riêng vào `AIWriter.mount` trên trang biên tập có xác thực. [Hướng dẫn tích hợp Laravel](docs/laravel-widget.md)
+Backend website giữ site token và khóa ký riêng, tạo URL script đã ký và cấp chữ ký cho từng yêu cầu viết của widget. Key AI lưu trên website được truyền vào `AIWriter.mount` trên trang biên tập có xác thực. Với key do khách cấp quyền từ CRM, widget chỉ gửi mã quyền và model. Để giữ key hoàn toàn tại CRM, để trống các ô kết nối AI riêng trên website. [Hướng dẫn tích hợp Laravel](docs/laravel-widget.md)
 
 Sau khi nhận bản xem trước, biên tập viên có thể **Áp dụng** bản gốc hoặc chọn **Dịch sang các ngôn ngữ khác** rồi áp dụng tất cả một lần. Mỗi bản dịch là một yêu cầu riêng. Bản dịch thành công tính một lượt khi dùng key dịch vụ. Worker dịch từ bản xem trước, giữ URL đích trong nội dung, dịch phần chữ của liên kết và bỏ qua bước nghiên cứu, dàn ý và chỉnh SEO tự động. CRM hiển thị bản gốc và các bản dịch trong **Yêu cầu viết → Nhóm theo bài gốc**. Sau khi áp dụng, biên tập viên lưu bài bằng chức năng của website. [Quy trình đa ngôn ngữ](docs/multilingual.md) · [Quản lý nhóm bài](docs/article-groups.md) · [Đồng bộ bộ chấm SEO](docs/laravel-seo.md)
 

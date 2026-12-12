@@ -119,6 +119,7 @@ export interface Website {
   proof_required?: boolean;
   signing_key_fingerprint?: string | null;
   webhook_secret_configured?: boolean;
+  widget_key?: { model: string; enabled: boolean; revision: string } | null;
   last_seen_at: string | null;
   article_count: number;
 }

@@ -11,6 +11,45 @@ type WebsiteDraft = Pick<Website, 'name' | 'customer_id' | 'domain' | 'webhook_u
 type Secret = { title: string; value: string; laravelConfig?: string };
 type CatalogCheck = { status: 'synced' | 'cached' | 'not_configured' | 'busy'; count: number; synced_at: string | null };
 
+function WidgetAccess({ site, reload }: { site: Website; reload: () => void }) {
+  const { modal, message } = App.useApp();
+  const key = site.widget_key;
+  const ready = Boolean(site.token_hint && site.signing_key_fingerprint);
+  function changeAccess() {
+    if (!key) return;
+    const enabled = !key.enabled;
+    modal.confirm({
+      title: enabled ? 'Cho phép widget dùng key đã lưu trong CRM?' : 'Tắt quyền dùng key CRM trên website này?',
+      content: enabled ? <p>Người được website <strong>{site.domain}</strong> cho phép viết bài có thể dùng model <strong>{key.model}</strong>.
+        Nhà cung cấp AI tính phí qua API key của bạn. Trang biên tập không nhận được giá trị key.</p>
+        : 'Các yêu cầu mới sẽ không dùng được key này. Bài đang xử lý vẫn được viết tiếp.',
+      okText: enabled ? 'Cho phép' : 'Tắt quyền', cancelText: 'Hủy',
+      async onOk() {
+        try {
+          await mutate(`/personal/websites/${site.id}/widget-key`, 'PUT', { enabled, revision: key.revision });
+          message.success(enabled ? 'Đã cho phép widget dùng key CRM.' : 'Đã tắt quyền dùng key CRM.');
+        } catch (error) { message.error((error as Error).message); }
+        finally { reload(); }
+      },
+    });
+  }
+  return <section className="widget-access">
+    <h3>Viết ngay trên {site.domain}</h3>
+    <p>Tải bộ tích hợp bên dưới và cài vào trang biên tập có đăng nhập. Người có quyền biên tập có thể viết và điền bài vào form mà không cần đăng nhập CRM. Widget không cần webhook.</p>
+    {!ready && <Alert showIcon type="info" title="Hoàn tất kết nối ở tab Kết nối API"
+      description={site.token_hint ? 'Tạo khóa máy chủ trên website rồi đăng ký khóa công khai trong CRM.' :
+        'Cấp token, lưu vào backend của website rồi đăng ký khóa ký máy chủ.'} />}
+    <p>{site.key_mode === 'service'
+      ? 'Widget dùng chung tín dụng tháng với CRM. Khi có key riêng, bạn có thể chọn “Dùng key riêng” để viết mà không trừ tín dụng.'
+      : 'Widget cần một API key riêng. Bạn có thể cấu hình trên website hoặc cho phép dùng key đã lưu trong CRM.'}</p>
+    {key ? <>
+      <p><strong>{key.model}</strong> · {key.enabled ? 'Widget được dùng key đã lưu trong CRM.' : 'Widget chưa được dùng key đã lưu trong CRM.'}</p>
+      {key.enabled && <p>Đổi tên miền, token, khóa ký hoặc API key sẽ tắt quyền này.</p>}
+      <Button disabled={!ready && !key.enabled} onClick={changeAccess}>{key.enabled ? 'Tắt quyền dùng key CRM' : 'Cho widget dùng key CRM'}</Button>
+    </> : <Button onClick={() => go('connection')}>Thiết lập API key riêng</Button>}
+  </section>;
+}
+
 export function Websites({ query, personal = false }: { query: URLSearchParams; personal?: boolean }) {
   const screens = Grid.useBreakpoint();
   const [customerId, setCustomerId] = useState(personal ? undefined : query.get('customer_id') ?? undefined);
@@ -128,9 +167,10 @@ export function Websites({ query, personal = false }: { query: URLSearchParams; 
     const title = action === 'revoke' ? 'Thu hồi token website' : action === 'webhook' ? 'Cấp khóa ký webhook' : 'Cấp token website';
     modal.confirm({
       title,
-      content: action === 'revoke' ? 'Các lệnh gọi mới từ website dùng token này sẽ bị từ chối.' :
+      content: action === 'revoke' ? 'Widget và các lệnh gọi mới từ website dùng token này sẽ bị từ chối.' :
         action === 'webhook' ? 'Sau khi cấp, hãy cập nhật khóa ký trên website trước lần giao bài tiếp theo.' :
-          'Sau khi cấp, hãy lưu token mới trên backend của website. Token đang dùng sẽ hết hiệu lực.',
+          'Sau khi cấp, hãy lưu token mới trên backend của website. Token đang dùng sẽ hết hiệu lực.' +
+          (site.widget_key?.enabled ? ' Bạn cần cho phép widget dùng lại key CRM sau khi đổi token.' : ''),
       okText: title,
       okButtonProps: { danger: action === 'revoke' },
       async onOk() {
@@ -155,7 +195,7 @@ export function Websites({ query, personal = false }: { query: URLSearchParams; 
   }
 
   return <>
-    <PageHeading title="Website" description="Thiết lập kết nối website, token truy cập và webhook nhận bài." action={<Button type="primary" icon={<PlusOutlined />} onClick={() => open('new')}>Thêm website</Button>} />
+    <PageHeading title="Website" description={personal ? 'Chọn website để cài widget viết bài hoặc cấu hình webhook nhận bài theo lịch.' : 'Thiết lập kết nối website, token truy cập và webhook nhận bài.'} action={<Button type="primary" icon={<PlusOutlined />} onClick={() => open('new')}>Thêm website</Button>} />
     <ResourceError error={sites.error} onRetry={sites.reload} />
     <Panel className="table-panel record-panel">
       <div className="table-toolbar">
@@ -181,7 +221,7 @@ export function Websites({ query, personal = false }: { query: URLSearchParams; 
       extra={selected && <Space><Button onClick={() => open(selected)}>Chỉnh sửa</Button><Button danger icon={<DeleteOutlined />} onClick={() => removeWebsite(selected)}>Xóa website</Button></Space>}>
       <ResourceError error={details.error} onRetry={details.reload} />
       {!selected && !details.error && (details.loading ? <p className="muted">Đang tải website…</p> : <EmptyState description="Không tìm thấy website" />)}
-      {selected && <Tabs items={[
+      {selected && <Tabs key={selected.id} items={[
         { key: 'connection', label: 'Kết nối API', children: <>
           <Descriptions column={1} size="small" items={[
             { key: 'customer', label: 'Khách hàng', children: selected.customer_name },
@@ -201,7 +241,7 @@ export function Websites({ query, personal = false }: { query: URLSearchParams; 
             { key: 'articles', label: 'Bài đã viết', children: selected.article_count },
           ]} />
           {personal && <Alert showIcon type={selected.webhook_url && selected.webhook_secret_configured ? 'info' : 'warning'}
-            title="Nhận bài theo lịch đăng" description="Nhập URL nhận bài, cấp khóa webhook rồi cài khóa trên website. Website cần xác minh chữ ký và xử lý trường PublishAt để đăng bài. Token và khóa ký máy chủ chỉ cần khi website gọi API của CRM." />}
+            title="Nhận bài theo lịch đăng" description="Nhập URL nhận bài, cấp khóa webhook rồi cài khóa trên website. Website cần xác minh chữ ký và xử lý trường PublishAt để đăng bài. Nếu chỉ dùng widget viết bài, bạn có thể bỏ qua webhook." />}
           {selected.content_catalog_error && <Alert type="warning" showIcon title="Chưa đọc được danh mục liên kết" description={selected.content_catalog_error} />}
           <div className="drawer-actions"><Space wrap>
             <Button disabled={!selected.content_catalog_url || Boolean(checkingCatalogId && checkingCatalogId !== selected.id)} loading={checkingCatalogId === selected.id} onClick={() => void checkCatalog(selected)}>Kiểm tra danh mục</Button>
@@ -212,8 +252,9 @@ export function Websites({ query, personal = false }: { query: URLSearchParams; 
           </Space></div>
           <Button type="link" onClick={() => go('jobs', { website_id: selected.id })}>Xem yêu cầu viết của website</Button>
         </> },
-        { key: 'widget', label: 'Hướng dẫn tích hợp', children: <>
-          {!selected.token_hint && <Alert type="warning" showIcon title="Cấp token ở tab Kết nối API trước khi gắn widget." />}
+        { key: 'widget', label: personal ? 'Widget viết bài' : 'Hướng dẫn tích hợp', children: <>
+          {personal && <WidgetAccess site={selected} reload={() => { sites.reload(); details.reload(); }} />}
+          {!personal && !selected.token_hint && <Alert type="warning" showIcon title="Cấp token ở tab Kết nối API trước khi gắn widget." />}
           <IntegrationGuide website={selected} copy={copy} />
         </> },
       ]} />}

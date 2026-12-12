@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { Config } from '../config.js'
 import { collection, transaction, type Database } from '../db.js'
+import { widgetKeySettings } from '../widget-access.js'
 import { publishJobEvent } from '../job-events.js'
 import { encodeOwnConnection, ownApiKeySchema, ownBaseUrlSchema, ownModelSchema } from '../own-connection.js'
 import { normalizeArticleFields } from '../worker/provider.js'
@@ -90,6 +91,32 @@ export function registerPersonal(app: FastifyInstance, db: Database, config: Con
   app.delete('/personal/connection', async (request, reply) => {
     const customerId = owner(request)
     await collection(db, 'customers').updateOne({ _id: customerId }, { $unset: { personal_ai: '' } })
+    return reply.code(204).send()
+  })
+
+  app.put('/personal/websites/:id/widget-key', async (request, reply) => {
+    const customerId = owner(request)
+    const { id } = z.object({ id: idSchema }).parse(request.params)
+    const { enabled, revision } = z.object({ enabled: z.boolean(), revision: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(request.body)
+    await transaction(db, async source => {
+      const session = source.session
+      const sites = collection(source, 'sites')
+      const filter = { _id: id, customer_id: customerId }
+      const site = await sites.findOne(filter, { session })
+      if (!site) throw notFound()
+      const customer = await collection(source, 'customers').findOne({ _id: customerId }, {
+        session, projection: { 'login.enabled': 1, 'personal_ai.id': 1, 'personal_ai.model': 1 },
+      })
+      if (!customer || widgetKeySettings(site, customer)?.revision !== revision) {
+        throw new ApiError(409, 'connection_changed', 'Kết nối đã thay đổi. Tải lại website để xác nhận quyền dùng key.')
+      }
+      if (enabled && (!site.token_hash || !site.signing_public_key)) {
+        throw new ApiError(409, 'widget_setup_required', 'Cấp token và đăng ký khóa ký máy chủ trước khi bật key cho widget.')
+      }
+      await sites.updateOne(filter, enabled ? {
+        $set: { widget_key: { id: randomUUID(), connection_id: customer.personal_ai.id }, updated_at: new Date() },
+      } : { $unset: { widget_key: '' }, $set: { updated_at: new Date() } }, { session })
+    })
     return reply.code(204).send()
   })
 

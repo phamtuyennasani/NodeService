@@ -41,8 +41,9 @@ Với bộ chép file ở phần đầu tài liệu, kết nối đặt trong
 AIConfig và ngôn ngữ đặt trong `resources/views/admin/layouts/js.blade.php`;
 không cần input ẩn hoặc lưu mã bài, mã job CRM vào dữ liệu bài viết.
 
-Site token và khóa ký ở backend. Theo cấu hình mount trực tiếp, key AI riêng
-được đưa vào JavaScript của trang biên tập có xác thực. Widget tải script từ CRM,
+Site token và khóa ký ở backend. Nếu khai báo key AI trong Laravel, luồng nhúng trực tiếp sẽ đưa key đó vào JavaScript của trang biên tập có xác thực. Khách hàng cá nhân có thể để trống cấu hình AI trong Laravel và [cho phép widget dùng key đã lưu trong CRM](../README.md#viết-bằng-widget-trên-website-cá-nhân). Khi dùng cách này, CRM giữ key ở máy chủ. Giới hạn quyền cho cả trang biên tập và nhóm route `crm-ai`, nhất là route cấp chữ ký.
+
+Widget tải script từ CRM,
 gọi backend PHP để cấp chữ ký rồi gửi yêu cầu viết trực tiếp tới CRM. Nút
 **Áp dụng** điền bản gốc và các bản dịch vào form để biên tập viên lưu theo quy trình của website. Khi đã áp dụng, lượt viết tiếp theo bắt đầu một bài mới.
 

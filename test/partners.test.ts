@@ -367,6 +367,44 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     assert.equal(moved!.token_hash, undefined)
     assert.equal((await crm(personal, 'POST', '/websites/' + temp + '/token')).statusCode, 404)
   })
+  await t.test('only the customer can authorize one widget, and changes to the website or connection require new consent', async () => {
+    const connection = { api_key: 'widget-private-fixture', base_url: 'https://api.example.com/v1', model: 'own-model' }
+    await ok(personal, 'PUT', '/personal/connection', connection, 204)
+    const { id } = await ok(personal, 'POST', '/websites', { name: 'Blog', domain: 'blog.example.com' }, 201)
+    const website = '/websites/' + id
+    const access = '/personal' + website + '/widget-key'
+    const settings = async () => (await ok(personal, 'GET', '/websites?id=' + id)).data[0].widget_key
+    const enable = async () => ok(personal, 'PUT', access, { enabled: true, revision: (await settings()).revision }, 204)
+    const initial = { enabled: true, revision: (await settings()).revision }
+    assert.equal((await settings()).enabled, false)
+    assert.equal((await crm(personal, 'PUT', access, initial)).statusCode, 409)
+    assert.equal((await crm(personal, 'PUT', '/personal/websites/' + siteA + '/widget-key', initial)).statusCode, 404)
+    assert.equal((await crm(a, 'PUT', access, initial)).statusCode, 403)
+    assert.equal((await ok(a, 'GET', '/websites?id=' + id)).data[0].widget_key, undefined)
+    await ok(personal, 'POST', website + '/token')
+    await ok(personal, 'PUT', website + '/signing-key', { public_key: publicKey, expected_fingerprint: null })
+    assert.equal((await crm(personal, 'PUT', access, initial)).statusCode, 409)
+    await enable()
+    assert.equal((await settings()).enabled, true)
+    await ok(personal, 'POST', website + '/token')
+    assert.equal((await settings()).enabled, false)
+    await enable()
+    await ok(personal, 'PATCH', website, { domain: 'blog2.example.com' })
+    assert.equal((await settings()).enabled, false)
+    await enable()
+    const newKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    await ok(personal, 'PUT', website + '/signing-key', { public_key: newKey, expected_fingerprint: digest(publicKey) })
+    assert.equal((await settings()).enabled, false)
+    await enable()
+    await ok(personal, 'PUT', '/personal/connection', { ...connection, api_key: 'replacement-key' }, 204)
+    assert.equal((await settings()).enabled, false)
+    await enable()
+    await ok(personal, 'DELETE', website + '/token', undefined, 204)
+    assert.equal((await settings()).enabled, false)
+    await ok(personal, 'DELETE', '/personal/connection', undefined, 204)
+    assert.equal(await settings(), null)
+    await ok(personal, 'DELETE', website, undefined, 204)
+  })
   await t.test('root can grant and revoke a login on an existing customer, and deleting it removes the login', async () => {
     const account = await ok(admin, 'POST', '/customers', { name: 'Editor', email: 'editor@example.test' }, 201)
     const path = '/customers/' + account.id
