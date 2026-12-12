@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { browserBodyHash, getBrowserSessionGeneration, prepareBrowserLogin, setBrowserSession, signBrowserChallengeRequest, signBrowserRequest } from './browser-proof';
 
 let csrfToken = '';
@@ -196,11 +196,15 @@ export function useResource<T>(path: string | null) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ path: string; data?: T; error?: Error; requestedAt: number }>();
   const [loading, setLoading] = useState(Boolean(path));
+  const inFlight = useRef(false);
+  const recheck = useRef(false);
 
   useEffect(() => {
     if (!path) return;
     const abort = new AbortController();
     const requestedAt = performance.now();
+    inFlight.current = true;
+    recheck.current = false;
     setLoading(true);
     request<T>(path, { signal: abort.signal })
       .then((data) => setResult({ path, data, requestedAt }))
@@ -208,9 +212,18 @@ export function useResource<T>(path: string | null) {
         if (!abort.signal.aborted) setResult({ path, error, requestedAt });
       })
       .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
+        if (abort.signal.aborted) return;
+        inFlight.current = false;
+        setLoading(false);
+        if (recheck.current) {
+          recheck.current = false;
+          setRevision((previous) => previous + 1);
+        }
       });
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      inFlight.current = false;
+    };
   }, [path, revision]);
 
   const current = result?.path === path ? result : undefined;
@@ -219,7 +232,17 @@ export function useResource<T>(path: string | null) {
     error: current?.error,
     requestedAt: current?.requestedAt,
     loading: Boolean(path) && (loading || !current),
+    /** Discards any request in flight and fetches again, e.g. after a mutation. */
     reload: () => setRevision((previous) => previous + 1),
+    /**
+     * Fetches again for live-update signals. A request already in flight is
+     * kept and one more runs after it, so a burst of stream events cannot keep
+     * aborting the first load.
+     */
+    revalidate: () => {
+      if (inFlight.current) recheck.current = true;
+      else setRevision((previous) => previous + 1);
+    },
   };
 }
 
@@ -232,13 +255,14 @@ export function useSearchValue(value: string, delay = 250) {
   return search.trim() || undefined;
 }
 
-export function useCatalog(path: '/customers' | '/websites', selected?: string | null, customerId?: string) {
+/** Pass enabled = false to defer loading, e.g. for a modal that has not been opened yet. */
+export function useCatalog(path: '/customers' | '/websites', selected?: string | null, customerId?: string, enabled = true) {
   const [search, setSearch] = useState('');
   const q = useSearchValue(search);
   type CatalogEntry = { id: string; name: string; customer_id?: string; key_mode?: 'own' | 'service' };
-  const list = useResource<{ data: CatalogEntry[] }>(withQuery(path, { q, limit: 50, customer_id: customerId }));
+  const list = useResource<{ data: CatalogEntry[] }>(enabled ? withQuery(path, { q, limit: 50, customer_id: customerId }) : null);
   const current = list.data?.data ?? [];
-  const needSelected = selected && !current.some((item) => item.id === selected);
+  const needSelected = enabled && selected && !current.some((item) => item.id === selected);
   const exact = useResource<{ data: CatalogEntry[] }>(needSelected ? withQuery(path, { id: selected, limit: 1 }) : null);
   const data = [...(exact.data?.data ?? []), ...current];
   return {

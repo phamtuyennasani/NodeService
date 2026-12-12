@@ -64,6 +64,8 @@ code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; 
   border: 1px solid var(--line); border-radius: 12px; color: #71816b; background: #f4f5ee; font-size: 18px;
 }
 .empty-state.ant-empty .ant-empty-description { color: var(--muted); font-size: 13px; }
+/* Keeps the empty table as tall as the empty state, without its text, while rows load. */
+.table-loading-placeholder { display: block; min-height: 92px; }
 .page-loading { display: grid; min-height: 160px; place-items: center; }
 .resource-error { margin-bottom: 16px; }
 

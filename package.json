@@ -23,6 +23,7 @@
     "dev:widget": "npm run build:widget && npm run build:widget-preview && tsx --env-file-if-exists=.env scripts/widget-preview.ts",
     "dev:watch": "nodemon --watch src --watch web --watch widget --watch migrations --watch vite.config.ts --watch tsconfig.json --watch tsconfig.server.json --ext ts,tsx,css,html,json --exec \"npm run build && npm start\"",
     "dev:web": "npm run build:laravel-guide && vite",
+    "dev:web:api": "APP_ORIGIN=http://localhost:5173 tsx --env-file-if-exists=.env src/main.ts",
     "migrate": "tsx --env-file-if-exists=.env src/migrate.ts",
     "admin": "tsx --env-file-if-exists=.env scripts/create-admin.ts",
     "admin:email": "tsx --env-file-if-exists=.env scripts/set-admin-email.ts",

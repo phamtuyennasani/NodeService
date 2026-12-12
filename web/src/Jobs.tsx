@@ -14,6 +14,8 @@ import './records.css';
 
 const jobStatuses = [['scheduled', 'Chờ đến lịch'], ['queued', 'Chờ viết'], ['writing', 'Đang viết'], ['ready', 'Đã viết'], ['failed', 'Lỗi viết'], ['canceled', 'Đã hủy']];
 const deliveryStatuses = [['pending', 'Chờ giao'], ['sending', 'Đang giao'], ['delivered', 'Đã giao'], ['failed', 'Lỗi giao bài']];
+/** Only a pending delivery has a future attempt; older delivered rows can still carry a stale time. */
+const nextDeliveryAttempt = (delivery: Pick<Delivery, 'status' | 'next_attempt_at'>) => datetime(delivery.status === 'pending' ? delivery.next_attempt_at : null);
 const modeLabels: Record<string, string> = { schedule: 'Lên lịch', scheduled: 'Lên lịch', preview: 'Viết bài ngay', immediate: 'Viết bài ngay', widget: 'Widget', rewrite: 'Viết lại' };
 const eventLabels: Record<string, string> = { 'article.ready': 'Bài đã viết', 'article.failed': 'Viết lỗi' };
 const toneOptions = ['Thân thiện', 'Chuyên nghiệp', 'Tư vấn', 'Thuyết phục', 'Trang trọng', 'Hài hước'].map(value => ({ value, label: value }));
@@ -169,10 +171,13 @@ export function ScheduleModal({ open, onClose, onCreated, immediate = false, pre
   const [form] = Form.useForm();
   const [customerId, setCustomerId] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const customers = useCatalog('/customers', customerId);
+  // The modal stays mounted while closed: load its lists on first open, then keep them.
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  const customers = useCatalog('/customers', customerId, undefined, opened);
   const ownKey = customers.selected?.key_mode === 'own';
-  const websites = useCatalog('/websites', undefined, customerId);
-  const providers = useResource<{ data: { provider: string; display_name: string; enabled: boolean; models: { model: string; display_name: string; enabled: boolean }[] }[] }>('/providers');
+  const websites = useCatalog('/websites', undefined, customerId, opened);
+  const providers = useResource<{ data: { provider: string; display_name: string; enabled: boolean; models: { model: string; display_name: string; enabled: boolean }[] }[] }>(opened ? '/providers' : null);
   const models = (providers.data?.data ?? []).flatMap(provider => provider.enabled ? provider.models.filter(model => model.enabled).map(model => ({ value: model.model, label: `${model.display_name} · ${provider.display_name}` })) : []);
   const { message } = App.useApp();
   useEffect(() => {
@@ -489,7 +494,7 @@ function JobRequests({ query }: { query: URLSearchParams }) {
   const jobs = useResource<Collection<Job>>(withQuery('/jobs', { ...filters.parameters, q: searchValue, source: mode, date_basis: query.get('date_basis') ?? undefined, key_mode: keyMode, issue }));
   useLiveJobs({
     changed(job, requestedAt) {
-      if (issue) { setLiveJobs({}); jobs.reload(); return; }
+      if (issue) { setLiveJobs({}); jobs.revalidate(); return; }
       setLiveJobs(previous => ({ ...previous, [jobId(job)]: { job, requestedAt } }));
       setLiveError(undefined);
     },
@@ -501,7 +506,7 @@ function JobRequests({ query }: { query: URLSearchParams }) {
       setLiveJobs({});
       setLiveError(undefined);
       setReconcileRevision(previous => previous + 1);
-      jobs.reload();
+      jobs.revalidate();
     },
     failed: setLiveError,
   });
@@ -576,7 +581,7 @@ function JobRequests({ query }: { query: URLSearchParams }) {
         {filters.inputs()}
       </div>}
       <Table rowKey={jobId} dataSource={displayedJobs} loading={jobs.loading} scroll={screens.md ? { x: 1060 } : undefined} pagination={false}
-        locale={{ emptyText: <EmptyState description="Chưa có yêu cầu phù hợp" /> }}
+        locale={{ emptyText: jobs.loading ? <span className="table-loading-placeholder" /> : <EmptyState description="Chưa có yêu cầu phù hợp" /> }}
         columns={[
           { title: 'Từ khóa / yêu cầu', key: 'keyword', render: (_, row) => <button className="table-link table-identity" onClick={() => openJob(jobId(row))}><strong>{row.keyword}</strong><small>{row.website_name} · <span className="mono">{compactId(jobId(row))}</span></small></button> },
           { title: 'Trạng thái', dataIndex: 'status', width: screens.md ? undefined : 118, render: (_, row) => <JobStatus job={row} /> },
@@ -613,7 +618,7 @@ function ArticleGroups({ query }: { query: URLSearchParams }) {
   const refreshTimer = useRef<number | undefined>(undefined);
   function refreshSoon() {
     if (refreshTimer.current !== undefined) return;
-    refreshTimer.current = window.setTimeout(() => { refreshTimer.current = undefined; groups.reload(); }, 500);
+    refreshTimer.current = window.setTimeout(() => { refreshTimer.current = undefined; groups.revalidate(); }, 500);
   }
   useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
   useLiveJobs({ changed: refreshSoon, deleted: refreshSoon, reconcile: refreshSoon, failed: setLiveError });
@@ -633,7 +638,7 @@ function ArticleGroups({ query }: { query: URLSearchParams }) {
       </div>
       {filters.expanded && <div id="more-record-filters" className="table-toolbar record-more-filters">{filters.inputs()}</div>}
       <Table<ArticleGroup> rowKey="group_key" dataSource={groups.data?.data ?? []} loading={groups.loading} pagination={false} scroll={{ x: 760 }}
-        locale={{ emptyText: <EmptyState description="Chưa có nhóm bài phù hợp" /> }}
+        locale={{ emptyText: groups.loading ? <span className="table-loading-placeholder" /> : <EmptyState description="Chưa có nhóm bài phù hợp" /> }}
         expandable={{
           expandIcon: ({ expanded, onExpand, record }) => <Button type="text" size="small" aria-label={`${expanded ? 'Thu gọn' : 'Xem các bản của'} ${record.original_title}`} icon={<ArrowRightOutlined rotate={expanded ? 90 : 0} />} onClick={event => onExpand(record, event)} />,
           expandedRowRender: group => <>
@@ -737,7 +742,7 @@ export function Deliveries({ query }: { query: URLSearchParams }) {
       </div>
       {filters.expanded && <div id="more-record-filters" className="table-toolbar record-more-filters">{filters.inputs()}</div>}
       <Table rowKey="id" dataSource={deliveries.data?.data ?? []} loading={deliveries.loading} scroll={screens.md ? { x: 1134 } : undefined} pagination={false}
-        locale={{ emptyText: <EmptyState description="Chưa có sự kiện giao bài phù hợp" /> }}
+        locale={{ emptyText: deliveries.loading ? <span className="table-loading-placeholder" /> : <EmptyState description="Chưa có sự kiện giao bài phù hợp" /> }}
         columns={[
           { title: 'Yêu cầu', key: 'job', render: (_, row) => <button className="table-link table-identity" onClick={() => setSelected(row.id)}><strong>{row.keyword ?? compactId(row.job_id)}</strong><small>{eventLabels[row.event_type] ?? row.event_type}</small></button> },
           { title: 'Trạng thái', dataIndex: 'status', width: screens.md ? undefined : 100, render: (value) => <Status value={value} /> },
@@ -746,7 +751,7 @@ export function Deliveries({ query }: { query: URLSearchParams }) {
           { title: 'HTTP', dataIndex: 'last_http_status', responsive: ['md'], render: (value) => value ?? '—', align: 'right' },
           { title: 'ID bài', dataIndex: 'id_post', responsive: ['md'], render: (value) => value ?? '—' },
           { title: 'Đã giao lúc', dataIndex: 'delivered_at', responsive: ['md'], render: datetime },
-          { title: 'Lần thử tiếp theo', dataIndex: 'next_attempt_at', responsive: ['md'], render: datetime },
+          { title: 'Lần thử tiếp theo', key: 'next_attempt_at', responsive: ['md'], render: (_, row) => nextDeliveryAttempt(row) },
           { title: 'Thao tác', key: 'actions', width: 104, render: (_, row) => actionButtons(row, true) },
         ]} />
       <CursorPagination cursor={filters.cursor} setCursor={filters.setCursor} next={deliveries.data?.next_cursor} />
@@ -765,7 +770,7 @@ export function Deliveries({ query }: { query: URLSearchParams }) {
           { key: 'http', label: 'HTTP gần nhất', children: delivery.last_http_status ?? '—' },
           { key: 'post', label: 'ID bài', children: delivery.id_post ?? '—' },
           { key: 'acknowledged', label: 'Xác nhận lúc', children: datetime(delivery.acknowledged_at) },
-          { key: 'retry', label: 'Lần thử tiếp theo', children: datetime(delivery.next_attempt_at) },
+          { key: 'retry', label: 'Lần thử tiếp theo', children: nextDeliveryAttempt(delivery) },
           { key: 'delivered', label: 'Giờ xác nhận', children: datetime(delivery.delivered_at) },
         ]} />
         {delivery.last_error && <Alert type="error" showIcon title="Lỗi giao bài" description={delivery.last_error} />}

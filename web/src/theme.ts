@@ -17,6 +17,16 @@ export const crmTheme: ThemeConfig = {
     colorWarning: '#a56911',
     colorError: '#bb463b',
     colorInfo: '#426c80',
+    // antd derives mid-grey surfaces from these muted brand colors, so alerts
+    // and tags turned muddy. Keep the light surfaces explicit.
+    colorInfoBg: '#edf2f4',
+    colorInfoBgHover: '#e2eaee',
+    colorInfoBorder: '#c5d4db',
+    colorInfoBorderHover: '#a9c0ca',
+    colorSuccessBg: '#ebf3ed',
+    colorSuccessBgHover: '#dfece3',
+    colorSuccessBorder: '#bfd8c8',
+    colorSuccessBorderHover: '#9fc4ad',
     controlHeight: 38,
     controlHeightLG: 46,
     borderRadius: 8,
