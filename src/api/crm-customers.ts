@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { Config } from '../config.js'
@@ -6,7 +7,7 @@ import { collection, sessionOf, transaction, type Database, type MongoSource } f
 import { digest, issueToken, seal } from '../security.js'
 import { validateWebhookUrl } from '../worker/webhook.js'
 import { assertAvailableModels, modelIdSchema } from './catalog.js'
-import { ApiError, idSchema, notFound, periodSchema, quantitySchema, timestampSchema } from './errors.js'
+import { ApiError, articleLengthSchema, idSchema, notFound, periodSchema, quantitySchema, timestampSchema } from './errors.js'
 import { pageOf, readCursor } from './public.js'
 import { usage, type Package } from './quota.js'
 import { ContentCatalogError, syncSiteContentCatalog, validateContentCatalogUrl, type CatalogSyncOptions } from '../site-content-pull.js'
@@ -25,7 +26,8 @@ type CustomerDoc = Package & { personal_ai?: { id: string, model: string }, logi
 type SiteDoc = { widget_key?: WidgetKeyGrant, _id: string, customer_id: string, name: string, domain: string, webhook_url: string | null, proof_required?: boolean, signing_public_key?: string | null, content_catalog_url?: string | null, content_catalog_checked_at?: Date | null, site_content_synced_at?: Date | null, content_catalog_error?: string | null, content_catalog_count?: number, webhook_secret: string | null, token_hash?: string | null, token_prefix?: string | null, last_used_at?: Date | null, created_at: Date, updated_at: Date }
 const toPackage = (row: CustomerDoc): Package => ({ id: row._id, key_mode: row.key_mode, daily_limit: row.daily_limit, monthly_limit: row.monthly_limit, allowed_models: row.allowed_models ?? [], max_length: row.max_length, starts_at: row.starts_at, ends_at: row.ends_at })
 function normalizeDomain(domain: string) { try { const parsed = new URL(domain.includes('://') ? domain : 'https://' + domain); if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash || !parsed.hostname) throw new Error(); return parsed.host } catch { throw new ApiError(400, 'invalid_domain', 'Vui lòng nhập tên miền hoặc địa chỉ gốc của website.') } }
-async function customerArguments(source: MongoSource, fields: z.infer<typeof customerFields>, personal = false) {
+async function customerArguments(source: MongoSource, fields: z.infer<typeof customerFields>, existing?: CustomerDoc) {
+  const personal = Boolean(existing?.login || fields.login)
   const from = fields.active_from ? new Date(fields.active_from) : null
   const until = fields.active_until ? new Date(fields.active_until) : null
   if (from && until && from >= until) throw new ApiError(400, 'invalid_package_period', 'Ngày hết hạn phải sau ngày bắt đầu gói.')
@@ -36,14 +38,20 @@ async function customerArguments(source: MongoSource, fields: z.infer<typeof cus
   if (keyMode === 'service' && (daily == null || fields.monthly_limit == null || models.length === 0)) {
     throw new ApiError(400, 'package_incomplete', 'Gói dịch vụ cần hạn mức ngày, hạn mức tháng và ít nhất một model.')
   }
-  // Validate every selected model on create and update. This also rejects a
-  // model that was disabled after the customer was originally configured.
-  await assertAvailableModels(source, models)
-  return {
-    name: fields.name, email: fields.email ?? null, phone: fields.phone ?? null, notes: fields.notes ?? null,
+  const terms = {
     key_mode: keyMode, daily_limit: daily ?? null, monthly_limit: fields.monthly_limit ?? null,
     allowed_models: models, max_length: fields.max_length ?? null, starts_at: from, ends_at: until,
   }
+  // The login form resubmits the full package. A retired model must not
+  // prevent revoking access or resetting a password on an unchanged package.
+  const unchanged = existing?.login && fields.login && isDeepStrictEqual(toPackage(existing), { id: existing._id, ...terms })
+  if (!unchanged) {
+    if (personal && keyMode === 'service' && terms.max_length != null && terms.max_length < articleLengthSchema.minValue!) {
+      throw new ApiError(400, 'invalid_package_length', `Độ dài tối đa của gói phải từ ${articleLengthSchema.minValue} từ.`)
+    }
+    await assertAvailableModels(source, models)
+  }
+  return { name: fields.name, email: fields.email ?? null, phone: fields.phone ?? null, notes: fields.notes ?? null, ...terms }
 }
 async function websiteArguments(fields: z.infer<typeof websiteFields>, config: Config) {
   const domain = normalizeDomain(fields.domain)
@@ -70,7 +78,7 @@ export function registerCustomers(app: FastifyInstance, db: Database, config: Co
   app.get('/customers', async request => { const { q, limit, cursor, id } = listQuery.parse(request.query); const [name, cursorId] = readCursor(cursor, nameCursor); const customers = await collection<CustomerDoc>(db, 'customers').find(id ? { _id: id } : {}).sort({ name: 1, _id: 1 }).toArray(); const rows: any[] = []; for (const customer of customers) { if (q && !`${customer.name} ${customer.email ?? ''} ${customer.phone ?? ''} ${customer._id}`.toLowerCase().includes(q.toLowerCase())) continue; if (name && (customer.name < name || (customer.name === name && customer._id <= cursorId!))) continue; const websiteCount = await collection(db, 'sites').countDocuments({ customer_id: customer._id }); const articleCount = await collection(db, 'jobs').countDocuments({ customer_id: customer._id, status: 'ready' }); rows.push({ id: customer._id, login: loginSummary(customer.login), name: customer.name, email: customer.email, phone: customer.phone, notes: customer.notes, key_mode: customer.key_mode, daily_limit: customer.daily_limit, monthly_limit: customer.monthly_limit, allowed_models: customer.allowed_models ?? [], max_length: customer.max_length, active_from: customer.starts_at, active_until: customer.ends_at, created_at: customer.created_at, website_count: websiteCount, article_count: articleCount, cursor_at: customer.name, cursor_id: customer._id }); if (rows.length >= limit + 1) break } return pageOf(rows, limit) })
   app.post('/customers', async (request, reply) => {
     const fields = customerFields.parse(request.body)
-    const values = await customerArguments(db, fields, Boolean(fields.login))
+    const values = await customerArguments(db, fields)
     const now = new Date()
     const id = randomUUID()
     const doc = { _id: id, ...values, created_at: now, updated_at: now }
@@ -99,7 +107,7 @@ export function registerCustomers(app: FastifyInstance, db: Database, config: Co
         active_from: existing.starts_at?.toISOString() ?? null, active_until: existing.ends_at?.toISOString() ?? null, ...patch }
       if (personal && patch.monthly_limit !== undefined && patch.daily_limit === undefined &&
           existing.daily_limit === existing.monthly_limit) values.daily_limit = patch.monthly_limit
-      const args = await customerArguments(client, values, personal)
+      const args = await customerArguments(client, values, existing)
       const login = await saveLogin(client, id, args, credentials, existing.login)
       await collection(client, 'customers').updateOne({ _id: id }, {
         $set: { ...args, ...(login ? { login } : {}), updated_at: new Date() },

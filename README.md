@@ -118,6 +118,7 @@ Vai trò `customer` chỉ được phép dùng các chức năng cá nhân trong
 - Vào **API key riêng** để lưu Base URL, API key và mã model OpenAI Compatible dùng chung cho các website của mình. CRM mã hóa key cùng địa chỉ kết nối, không trả key đã lưu cho trình duyệt. Khi thay hoặc xóa kết nối, các yêu cầu đã nhận vẫn dùng bản mã hóa lúc tạo. Key nhập theo từng bài chỉ dùng cho yêu cầu đó.
 - Trong **Bài viết & lịch đăng**, chọn **Viết bài ngay** để lấy nội dung trong CRM hoặc **Lên lịch đăng** để gửi về website. Chọn **Tín dụng**, **Key đã lưu** hoặc **Nhập key riêng** tùy tài khoản. Hết tín dụng thì khách vẫn có thể chọn key riêng. CRM không tự đổi nguồn thanh toán.
 - Một bài dùng tín dụng giữ một lượt khi tạo yêu cầu, tính theo tháng và ngày hẹn ở Việt Nam (UTC+7). Viết thành công sẽ dùng lượt đó. Hủy trước khi viết hoặc lỗi viết cuối cùng sẽ trả lượt. Lỗi giao bài không hoàn lại lượt viết. Dùng key riêng không trừ tín dụng.
+- Nếu mất kết nối khi gửi, giữ nguyên nội dung và bấm lại trong cùng cửa sổ soạn bài. CRM nhận ra yêu cầu cũ và chỉ giữ một lượt. Nếu đã đóng cửa sổ hoặc tải lại trang, kiểm tra danh sách bài trước khi tạo yêu cầu mới.
 - Với **Lên lịch đăng**, worker có thể bắt đầu chuẩn bị bài trước tối đa 15 phút và chỉ giao bài từ giờ đã chọn. Nếu bài chưa xong, CRM gửi khi hoàn tất. Mở chi tiết để hủy lịch. Sau khi bắt đầu viết, có thể hủy việc giao trước lần gửi đầu tiên, bài viết thành công vẫn tính lượt. Các lịch viết cũ của quản trị viên và API website tiếp tục bắt đầu viết vào giờ hẹn.
 - Website quyết định việc xuất bản. Trạng thái **Đã giao** xác nhận website đã lưu bài và trả mã bài. Nếu website chỉ hỗ trợ bản nháp, bài vẫn chờ duyệt ở đó.
 
@@ -130,6 +131,8 @@ Khách chỉ cần vào CRM khi thiết lập hoặc đổi quyền. Sau đó, b
 3. Nếu được cấp tín dụng, widget dùng chung số bài còn lại trong ngày và trong tháng với CRM và các website khác của khách. Mỗi bản gốc hoặc bản dịch dùng tín dụng tính một lượt khi viết thành công. Hết lượt thì widget chờ người dùng chọn key riêng.
 4. Để dùng key cá nhân mà không chuyển key cho website, lưu kết nối ở **API key riêng**, vào **Website → chọn website → Widget viết bài → Cho widget dùng key CRM**. Xác nhận tên miền và model. Tùy chọn này mặc định tắt. Tất cả biên tập viên được website cho phép sử dụng widget có thể phát sinh chi phí qua key này.
 5. Trong widget, chọn **Dùng key riêng** nếu muốn dùng key thay cho tín dụng. Nếu tài khoản chỉ được dùng key riêng, widget dùng nguồn này ngay. Nếu có cả key tại website và key CRM, chọn **Kết nối riêng** để phân biệt. Nút **Áp dụng** điền bài vào form, biên tập viên lưu hoặc đăng bằng chức năng của website.
+
+Khi đóng rồi mở lại bản nháp trên cùng trang, widget kiểm tra lại quyền và giữ nguồn viết đã chọn nếu còn dùng được. Nếu nguồn đã thay đổi, hãy xác nhận nguồn mới trước khi viết. Nếu mất kết nối khi gửi lượt tín dụng cuối, giữ nguyên nội dung rồi bấm **Viết ngay** để lấy lại yêu cầu vừa gửi.
 
 Bấm **Tắt quyền dùng key CRM** để ngừng cho website dùng key đã lưu. Đổi tên miền, đổi hoặc thu hồi token, đổi khóa ký, thay hoặc xóa kết nối AI cũng làm mất quyền đó. Mở lại widget để cập nhật. Bài đã nhận trước đó tiếp tục xử lý. Để ngắt cả widget và API của website, chọn **Kết nối API → Thu hồi token**.
 

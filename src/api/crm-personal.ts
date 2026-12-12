@@ -40,9 +40,14 @@ async function personalRows(db: Database, customerId: string, rows: Record<strin
   ])
   const names = new Map(sites.map(site => [site._id, site.name]))
   const sent = new Map(deliveries.map(item => [item.job_id, item]))
+  // Manual resend resets attempt_count, but never erases the delivery history.
+  const pending = deliveries.filter(item => item.status === 'pending' && item.attempt_count === 0).map(item => item._id)
+  const attempted = new Set(pending.length
+    ? await collection(db, 'webhook_attempts').distinct('delivery_id', { delivery_id: { $in: pending } })
+    : [])
   return rows.map(row => {
     const delivery = sent.get(row._id)
-    const awaitingSend = row.status === 'ready' && delivery?.status === 'pending' && delivery.attempt_count === 0
+    const awaitingSend = row.status === 'ready' && delivery?.status === 'pending' && delivery.attempt_count === 0 && !attempted.has(delivery._id)
     const preparing = Boolean(row.publish_at) && (['queued', 'writing'].includes(row.status) || awaitingSend)
     return {
       id: row._id, keyword: row.keyword, model: row.model, website_name: names.get(row.site_id),
@@ -174,10 +179,10 @@ export function registerPersonal(app: FastifyInstance, db: Database, config: Con
       }, options)
       if (!updated.matchedCount) throw changed()
       if (job.status === 'ready') {
-        const removed = await collection(source, 'webhook_deliveries').deleteOne({
+        const removed = await collection(source, 'webhook_deliveries').findOneAndDelete({
           job_id: id, site_id: job.site_id, event: 'article.ready', status: 'pending', attempt_count: 0,
         }, options)
-        if (!removed.deletedCount) throw changed()
+        if (!removed || await collection(source, 'webhook_attempts').findOne({ delivery_id: removed._id }, options)) throw changed()
       }
     })
     publishJobEvent(db, { type: 'job.updated', job_id: id })

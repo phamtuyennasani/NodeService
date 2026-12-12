@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dayjs } from 'dayjs';
 import { Alert, App, Button, Descriptions, Drawer, Form, Grid, Input, Modal, Popconfirm, Radio, Select, Skeleton, Space, Table } from 'antd';
 import { CalendarOutlined, EditOutlined, KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { mutate, useCatalog, useResource, withQuery } from './api';
+import { ApiError, mutate, request, useCatalog, useResource, withQuery } from './api';
+import { browserBodyHash } from './browser-proof';
 import { CursorPagination, datetime, displayVietnamTime, EmptyState, go, number, PageHeading, Panel, ResourceError, Status, submitVietnamTime, writingStageLabel } from './shared';
 import { sanitizeArticleHtml } from './article-html';
 import type { Collection, PersonalJob, PersonalPlan } from './types';
@@ -58,6 +59,7 @@ function creditProblem(plan: PersonalPlan) {
   if (!plan.active) return 'Thời điểm này nằm ngoài thời hạn gói.';
   if (!plan.month?.remaining) return 'Đã hết tín dụng tháng này.';
   if (!plan.day?.remaining) return 'Đã hết lượt viết trong ngày này.';
+  if (plan.max_length != null && plan.max_length < 600) return 'Gói chưa cho phép viết tối thiểu 600 từ. Hãy liên hệ quản trị viên.';
   if (!plan.models.length) return 'Chưa có model dịch vụ khả dụng. Hãy liên hệ quản trị viên.';
 }
 
@@ -71,6 +73,7 @@ function Compose({ plan, schedule, website, close, created }: {
   plan: PersonalPlan; schedule: boolean; website?: string; close: () => void; created: () => void;
 }) {
   const [form] = Form.useForm<Draft>();
+  const retry = useRef<{ hash: string; id: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const { message } = App.useApp();
@@ -96,23 +99,34 @@ function Compose({ plan, schedule, website, close, created }: {
   }
   async function submit(values: Draft) {
     if (saving || missingWebhook || problem || later.loading || later.error) return;
-    if (funding === 'service' && current.max_length && values.length > current.max_length) {
-      form.setFields([{ name: 'length', errors: [`Gói tín dụng cho phép tối đa ${current.max_length} từ.`] }]);
-      return;
-    }
     setSaving(true);
     setError('');
     try {
       const { scheduled_at, base_url, keyAI, ...fields } = values;
-      await mutate(schedule ? '/schedules' : '/jobs', 'POST', {
+      const body = JSON.stringify({
         ...fields, key_mode: funding === 'service' ? 'service' : 'own',
         ...(schedule && scheduled_at ? { scheduled_at: submitVietnamTime(scheduled_at), publish: true } : {}),
         ...(funding === 'saved' ? { saved_connection: saved!.id } : {}),
         ...(funding === 'once' ? { base_url, keyAI } : {}),
       });
+      // Reuse the request ID after a lost response without retaining a copy of the API key.
+      const hash = await browserBodyHash(body);
+      if (retry.current?.hash !== hash) retry.current = { hash, id: crypto.randomUUID() };
+      await request(schedule ? '/schedules' : '/jobs', {
+        method: 'POST', body, headers: { 'Idempotency-Key': retry.current.id },
+      });
       message.success(schedule ? 'Đã tạo lịch đăng bài.' : 'Đã đưa bài viết vào hàng đợi.');
       created();
-    } catch (e) { setError((e as Error).message); setSaving(false); later.reload(); }
+    } catch (e) {
+      setSaving(false);
+      if (e instanceof ApiError && e.status < 500) {
+        setError(e.message);
+        later.reload();
+      } else {
+        // Do not block a retry if the original request reserved the last credit.
+        setError('Chưa nhận được xác nhận. Giữ nguyên nội dung và bấm lại để kiểm tra yêu cầu, tránh tạo bài trùng.');
+      }
+    }
   }
   return <Modal className="schedule-modal personal-compose" open width={620} title={schedule ? 'Lên lịch đăng bài' : 'Viết bài ngay'}
     onCancel={() => !saving && close()} onOk={() => form.submit()} okText={schedule ? 'Tạo lịch đăng' : 'Viết bài ngay'}
@@ -158,7 +172,7 @@ function Compose({ plan, schedule, website, close, created }: {
         {funding === 'service' ? <Select options={current.models.map(item => ({ value: item.model, label: `${item.display_name} · ${item.provider}` }))} />
           : <Input maxLength={160} placeholder="Mã model của nhà cung cấp" />}
       </Form.Item>
-      <WritingFields />
+      <WritingFields maxWords={funding === 'service' ? current.max_length : undefined} />
       {error && <Alert type="error" showIcon title={error} />}
     </Form>
   </Modal>;
@@ -218,17 +232,24 @@ function Articles({ plan, query, reload }: { plan: PersonalPlan; query: URLSearc
   const [selected, setSelected] = useState<string>();
   const [cursor, setCursor] = useState<string[]>([]);
   const sites = useCatalog('/websites', website);
-  const jobs = useResource<Collection<PersonalJob>>(withQuery('/personal/jobs', { website_id: website, cursor: cursor.at(-1) }));
+  const jobs = useResource<Collection<PersonalJob>>(withQuery('/personal/jobs', { website_id: website, cursor: cursor.at(-1) }), { keepDataOnError: true });
   const detail = useResource<PersonalJob>(selected ? `/personal/jobs/${selected}` : null);
   const rows = jobs.data?.data ?? [];
   const active = rows.some(row => ['queued', 'scheduled', 'writing'].includes(row.status) || ['sending', 'pending'].includes(row.delivery_status ?? ''));
   function refresh() { jobs.reload(); detail.reload(); reload(); }
   useEffect(() => {
-    if (!active) return;
-    const id = window.setInterval(() => {
+    // Widget activity can change usage even when no CRM job is in progress.
+    const sync = () => {
       if (!document.hidden) { jobs.revalidate(); detail.revalidate(); reload(); }
-    }, 10000);
-    return () => window.clearInterval(id);
+    };
+    const id = active ? window.setInterval(sync, 10000) : undefined;
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, [active, selected, website]);
   const empty = !sites.loading && !sites.error && !sites.options.length && !website;
   const month = plan.month;
@@ -290,9 +311,11 @@ function Articles({ plan, query, reload }: { plan: PersonalPlan; query: URLSearc
 }
 
 export function Personal({ query, connection }: { query: URLSearchParams; connection: boolean }) {
-  const plan = useResource<PersonalPlan>('/personal/plan');
-  if (plan.error) return <ResourceError error={plan.error} onRetry={plan.reload} />;
-  if (!plan.data) return <Skeleton active />;
-  return connection ? <Connection key={plan.data.connection?.id ?? 'new'} plan={plan.data} reload={plan.reload} /> :
-    <Articles plan={plan.data} query={query} reload={plan.reload} />;
+  const plan = useResource<PersonalPlan>('/personal/plan', { keepDataOnError: !connection });
+  return <>
+    <ResourceError error={plan.error} onRetry={plan.reload} />
+    {!plan.data ? !plan.error && <Skeleton active /> : connection ?
+      <Connection key={plan.data.connection?.id ?? 'new'} plan={plan.data} reload={plan.reload} /> :
+      <Articles plan={plan.data} query={query} reload={plan.revalidate} />}
+  </>;
 }

@@ -334,6 +334,14 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     assert.equal(payload[0].PublishAt, when.toISOString())
     assert.equal((await ok(personal, 'GET', '/personal/jobs/' + jobId)).id_post, 77)
     assert.equal((await crm(personal, 'DELETE', '/personal/schedules/' + jobId)).statusCode, 409)
+    // Resetting the retry counter must not turn a resend back into a cancelable first delivery.
+    await ok(a, 'POST', '/deliveries/' + delivery!._id + '/retry')
+    assert.equal((await ok(personal, 'GET', '/personal/jobs/' + jobId)).can_cancel, false)
+    assert.equal((await crm(personal, 'DELETE', '/personal/schedules/' + jobId)).statusCode, 409)
+    assert.ok(await runWebhookOnce(dbA, runtime, { async send() {
+      return { status: 200, acknowledgement: { success: true, id_post: 77 }, retryAfterMs: 0 }
+    } }))
+    assert.equal(await collection(dbA, 'webhook_attempts').countDocuments({ delivery_id: delivery!._id }), 2)
     await ok(a, 'PATCH', '/customers/' + account.id, { key_mode: 'own', monthly_limit: null, daily_limit: null })
     assert.equal((await crm(personal, 'POST', '/jobs', input)).statusCode, 403)
     for (const cancelAt of ['writing', 'ready']) {
@@ -404,6 +412,28 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     await ok(personal, 'DELETE', '/personal/connection', undefined, 204)
     assert.equal(await settings(), null)
     await ok(personal, 'DELETE', website, undefined, 204)
+  })
+  await t.test('a retired model cannot block locking an existing personal login or allow new grants', async () => {
+    const pkg = { key_mode: 'service', allowed_models: ['gpt-4.1'], monthly_limit: 5 }
+    const fields = { ...pkg, name: 'Writer', email: 'writer@example.test', login: { username: 'writer', password } }
+    assert.equal((await crm(admin, 'POST', '/customers', { ...fields, max_length: 599 })).json().error.code, 'invalid_package_length')
+    const account = await ok(admin, 'POST', '/customers', fields, 201)
+    const user = await collection(root, 'users').findOne({ customer_id: account.id })
+    const writer = await actor(user!._id)
+    const path = '/customers/' + account.id
+    const models = collection(root, 'ai_models')
+    await models.updateOne({ _id: 'gpt-4.1' }, { $set: { enabled: false } })
+    try {
+      assert.deepEqual((await ok(writer, 'GET', '/personal/plan')).models, [])
+      assert.equal((await crm(admin, 'POST', '/customers', fields)).json().error.code, 'model_unavailable')
+      assert.equal((await crm(admin, 'PATCH', path, { monthly_limit: 10 })).json().error.code, 'model_unavailable')
+      await ok(admin, 'PATCH', path, { ...pkg, daily_limit: null, login: { enabled: false } })
+      assert.equal((await crm(writer, 'GET', '/personal/plan')).statusCode, 401)
+      await ok(admin, 'PATCH', path, { login: { password: 'Fixture-another-password' } })
+    } finally {
+      await models.updateOne({ _id: 'gpt-4.1' }, { $set: { enabled: true } })
+      await ok(admin, 'DELETE', path, undefined, 204)
+    }
   })
   await t.test('root can grant and revoke a login on an existing customer, and deleting it removes the login', async () => {
     const account = await ok(admin, 'POST', '/customers', { name: 'Editor', email: 'editor@example.test' }, 201)

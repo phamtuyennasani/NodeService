@@ -249,7 +249,7 @@ export function Customers({ query }: { query: URLSearchParams }) {
             <Select mode="multiple" showSearch={{ optionFilterProp: 'label' }} loading={catalog.loading}
               options={modelGroups} placeholder="Chọn model cho gói" notFoundContent="Chưa có model phù hợp" />
           </Form.Item>
-          <Form.Item name="max_length" label="Độ dài tối đa (từ)"><InputNumber min={1} precision={0} /></Form.Item>
+          <Form.Item name="max_length" label="Độ dài tối đa (từ)"><InputNumber min={personal ? 600 : 1} max={25000} precision={0} /></Form.Item>
           <div className="form-grid">
             <Form.Item name="active_from" label="Bắt đầu hiệu lực (giờ VN)"><DateTimeField /></Form.Item>
             <Form.Item name="active_until" label="Hết hạn (giờ VN)"><DateTimeField /></Form.Item>

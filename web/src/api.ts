@@ -192,7 +192,7 @@ export function withQuery(path: string, parameters: Record<string, string | numb
   return query.size ? `${path}?${query}` : path;
 }
 
-export function useResource<T>(path: string | null) {
+export function useResource<T>(path: string | null, { keepDataOnError = false } = {}) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ path: string; data?: T; error?: Error; requestedAt: number }>();
   const [loading, setLoading] = useState(Boolean(path));
@@ -209,7 +209,12 @@ export function useResource<T>(path: string | null) {
     request<T>(path, { signal: abort.signal })
       .then((data) => setResult({ path, data, requestedAt }))
       .catch((error: Error) => {
-        if (!abort.signal.aborted) setResult({ path, error, requestedAt });
+        if (abort.signal.aborted) return;
+        const transient = !(error instanceof ApiError) || error.status >= 500 || error.status === 429;
+        setResult(previous => ({
+          path, error, requestedAt,
+          data: keepDataOnError && transient && previous?.path === path ? previous.data : undefined,
+        }));
       })
       .finally(() => {
         if (abort.signal.aborted) return;
@@ -224,7 +229,7 @@ export function useResource<T>(path: string | null) {
       abort.abort();
       inFlight.current = false;
     };
-  }, [path, revision]);
+  }, [path, revision, keepDataOnError]);
 
   const current = result?.path === path ? result : undefined;
   return {

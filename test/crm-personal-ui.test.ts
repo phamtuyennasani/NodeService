@@ -52,6 +52,8 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const errors: string[] = []
+  const creditAttempts: string[] = []
+  const scheduleAttempts: string[] = []
   async function login(username: string, hash: string) {
     const page = await browser.newPage({ viewport: { width: 1370, height: 970 }, reducedMotion: 'reduce' })
     page.setDefaultTimeout(15_000)
@@ -69,6 +71,14 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
       const response = await app.inject({ method: req.method() as HTTPMethods, url: url.pathname + url.search,
         headers: await req.allHeaders(), payload: req.postData() ?? undefined })
       if (response.statusCode >= 400 && url.pathname !== '/api/crm/session/bootstrap') errors.push(url.pathname + ' ' + response.statusCode)
+      if (response.statusCode === 202 && req.method() === 'POST' && (
+        url.pathname === '/api/crm/schedules' || url.pathname === '/api/crm/jobs' && req.postDataJSON()?.keyword === 'Bài dùng tín dụng'
+      )) {
+        const attempts = url.pathname === '/api/crm/schedules' ? scheduleAttempts : creditAttempts
+        attempts.push(response.json().job_id)
+        // The first write commits but the browser never receives the confirmation.
+        if (attempts.length === 1) return route.abort('failed')
+      }
       const cookie = response.headers['set-cookie']
       return route.fulfill({
         status: response.statusCode, contentType: String(response.headers['content-type'] ?? 'application/json'), body: response.rawPayload,
@@ -99,6 +109,9 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await admin.getByLabel('Mật khẩu ban đầu', { exact: true }).fill(password)
   await select(admin, 'Gói viết bài', 'Cấp tín dụng tháng')
   await admin.getByLabel('Tín dụng (số bài/tháng)', { exact: true }).fill('5')
+  // One daily credit goes to the widget, the last to a CRM request with a lost response.
+  await admin.getByLabel('Số bài/ngày', { exact: true }).fill('2')
+  await admin.getByLabel('Độ dài tối đa (từ)', { exact: true }).fill('700')
   await select(admin, 'Model được phép', 'GPT-4.1')
   await admin.keyboard.press('Escape')
   if (process.env.CRM_PERSONAL_SCREENSHOTS) await admin.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/admin.png' })
@@ -133,6 +146,7 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await page.getByRole('button', { name: 'Viết bài ngay' }).click()
   await select(page, 'Website', 'Góc bếp')
   await modal.getByText('Key đã lưu', { exact: true }).click()
+  await modal.getByLabel('Độ dài (600–2500 từ)', { exact: true }).fill('900')
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Cách nấu cơm')
   await modal.getByRole('button', { name: 'Viết bài ngay' }).click()
   await page.getByText('Cách nấu cơm', { exact: true }).waitFor()
@@ -146,10 +160,26 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await select(page, 'Website', 'Góc bếp')
   await modal.getByLabel('Giờ đăng (giờ Việt Nam)', { exact: true }).fill('2035-02-01T00:00:00')
   await modal.getByText(/02\/2035 · Còn 5 bài/).waitFor()
+  assert.equal(await modal.getByLabel('Độ dài (600–700 từ)', { exact: true }).inputValue(), '700')
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Món ăn mùa xuân')
+  // Returning from the widget rechecks usage. A transient failure must not discard the draft.
+  await page.route('**/api/crm/personal/plan', route => route.fulfill({
+    status: 503, json: { error: { message: 'Tạm mất kết nối thử nghiệm' } },
+  }), { times: 1 })
+  const focus = () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await focus()
+  const offline = page.getByText('Tạm mất kết nối thử nghiệm')
+  await offline.waitFor()
+  assert.equal(await modal.getByLabel('Từ khóa', { exact: true }).inputValue(), 'Món ăn mùa xuân')
+  await focus()
+  await offline.waitFor({ state: 'hidden' })
   if (process.env.CRM_PERSONAL_SCREENSHOTS) await page.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/modal.png', fullPage: true })
   await modal.getByRole('button', { name: 'Tạo lịch đăng' }).click()
+  await modal.locator('.ant-alert-error').waitFor()
+  await modal.getByRole('button', { name: 'Tạo lịch đăng' }).click()
   await page.getByText('Món ăn mùa xuân', { exact: true }).click()
+  assert.equal(scheduleAttempts.length, 2)
+  assert.equal(scheduleAttempts[0], scheduleAttempts[1])
   assert.equal((await collection(db, 'quota_reservations').findOne({ status: 'reserved' }))?.quota_month, '2035-02')
   await page.getByRole('button', { name: 'Hủy lịch', exact: true }).click()
   await page.locator('.ant-popconfirm').getByRole('button', { name: 'Hủy lịch' }).click()
@@ -158,6 +188,11 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await select(page, 'Website', 'Góc bếp')
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Bài dùng tín dụng')
   await modal.getByRole('button', { name: 'Viết bài ngay' }).click()
+  await modal.locator('.ant-alert-error').waitFor()
+  await modal.getByRole('button', { name: 'Viết bài ngay' }).click()
+  await modal.waitFor({ state: 'hidden' })
+  assert.equal(creditAttempts.length, 2)
+  assert.equal(creditAttempts[0], creditAttempts[1])
   await page.getByText('3 / 5 bài còn lại').waitFor()
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'reserved' }), 1)
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'released' }), 1)
@@ -253,9 +288,14 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
     for (const useKey of [true, false]) {
       await editor.getByRole('button', { name: 'Viết bài AI' }).click()
       await dialog.getByText(/Tín dụng CRM · Còn 5 bài/).waitFor()
+      const length = dialog.locator('[name="length"]')
+      assert.equal(await length.inputValue(), '700')
+      assert.equal(await length.getAttribute('max'), '700')
       if (useKey) {
         await dialog.getByRole('checkbox', { name: 'Dùng key riêng' }).check()
         await dialog.getByText(/Key đã lưu trong CRM · test-1/).waitFor()
+        assert.equal(await length.inputValue(), '800')
+        assert.equal(await length.getAttribute('max'), '2500')
       }
       await dialog.getByLabel('Từ khóa', { exact: true }).fill(useKey ? 'Bếp gia đình' : 'Nấu ăn')
       await dialog.getByRole('checkbox', { name: /dữ liệu tìm kiếm/ }).uncheck()

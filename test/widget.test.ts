@@ -660,6 +660,7 @@ test('remote widget verifies the site before launch and sends only the selected 
   const calls: ApiCall[] = [];
   let keyMode: 'own' | 'service' = 'service';
   let enableCrmKey = false;
+  let loseConfirmation = false;
   const crmKey = { id: '7d1353a4-dbdc-4de0-b89a-66b819d9267e', model: 'crm-private-model' };
   let release: (() => void) | undefined;
   const firstHandshake = new Promise<void>(resolve => { release = resolve; });
@@ -705,6 +706,10 @@ test('remote widget verifies the site before launch and sends only the selected 
         } });
       }
       if (req.url() === `${base}/previews` && method === 'POST') {
+        if (loseConfirmation) {
+          loseConfirmation = false;
+          return route.abort('failed');
+        }
         return route.fulfill({ headers: cors, status: 202, json: { job_id: jobId, status: 'queued', read_token: readToken } });
       }
       if (req.url() === `${base}/previews/${jobId}`) {
@@ -815,7 +820,14 @@ test('remote widget verifies the site before launch and sends only the selected 
     await dialog.getByText(/Key trên website · Không trừ tín dụng/).waitFor();
     await dialog.getByLabel('Kết nối riêng').selectOption('crm');
     await dialog.getByText(/Key đã lưu trong CRM · crm-private-model/).waitFor();
-    await dialog.getByLabel('Từ khóa', { exact: true }).fill('chọn key');
+    const keyword = dialog.getByLabel('Từ khóa', { exact: true });
+    const closeDialog = () => dialog.getByRole('button', { name: 'Đóng', exact: true }).first().click();
+    await keyword.fill('chọn key');
+    await closeDialog();
+    await openModels();
+    assert.equal(await keyword.inputValue(), 'chọn key');
+    assert.equal(await toggle.isChecked(), true);
+    assert.equal(await dialog.getByLabel('Kết nối riêng').inputValue(), 'crm');
     await write.click();
     await waitForPreview();
     const saved = calls.filter(call => call.method === 'POST').at(-1)!;
@@ -831,6 +843,46 @@ test('remote widget verifies the site before launch and sends only the selected 
     await write.click();
     await waitForPreview();
     assert.deepEqual(calls.filter(call => call.method === 'POST').at(-1)!.body, { ...saved.body, keyword: 'chỉ dùng key' });
+
+    // A revoked CRM grant must never silently charge a different source.
+    await closeDialog();
+    keyMode = 'service';
+    enableCrmKey = false;
+    await openModels();
+    const consent = dialog.getByRole('checkbox', { name: /đồng ý dùng tín dụng/ });
+    assert.equal(await write.isDisabled(), true);
+    await consent.check();
+    assert.equal(await write.isEnabled(), true);
+    await write.click();
+    await waitForPreview();
+    const replacement = calls.filter(call => call.method === 'POST').at(-1)!;
+    assert.ok(replacement.body);
+    assert.equal(replacement.body.key_mode, 'service');
+    assert.equal(replacement.body.widget_key, undefined);
+
+    // A lost acknowledgement may consume the final credit. Retry only the original request.
+    await apply();
+    await openModels();
+    await keyword.fill('lượt cuối');
+    loseConfirmation = true;
+    await write.click();
+    await dialog.locator('.status.error').waitFor();
+    const lost = calls.filter(call => call.method === 'POST').at(-1)!;
+    await closeDialog();
+    enableCrmKey = true;
+    await openModels();
+    assert.equal(await write.isEnabled(), true);
+    const sent = calls.filter(call => call.method === 'POST').length;
+    await keyword.fill('bài khác');
+    await write.click();
+    await dialog.getByText(/chỉ có thể gửi lại yêu cầu cũ/i).waitFor();
+    assert.equal(calls.filter(call => call.method === 'POST').length, sent);
+    await keyword.fill('lượt cuối');
+    await write.click();
+    await waitForPreview();
+    const retry = calls.filter(call => call.method === 'POST').at(-1)!;
+    assert.equal(retry.headers['idempotency-key'], lost.headers['idempotency-key']);
+    assert.deepEqual(retry.body, lost.body);
   } finally {
     release?.();
     await browser.close();

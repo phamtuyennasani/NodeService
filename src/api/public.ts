@@ -355,7 +355,7 @@ function registerDirectWidget(app: FastifyInstance, db: Database, config: Config
       key_mode: customer.key_mode, data, grant_expires_at: expiry,
       ...(siteProofRequired(site) ? { proof_required: true } : {}),
       ...(key ? { widget_key: key } : {}),
-      ...(quota ? { credits: { active: quota.active, today: quota.day?.remaining, month: quota.month?.remaining } } : {}),
+      ...(quota ? { credits: { active: quota.active, today: quota.day?.remaining, month: quota.month?.remaining, max_length: quota.max_length } } : {}),
     }
   })
   const widgetWriting = writingFields.extend({ widget_key: z.uuid().optional() }).strict()

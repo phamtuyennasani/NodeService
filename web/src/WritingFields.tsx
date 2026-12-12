@@ -5,15 +5,17 @@ const options = (values: string[]) => values.map(value => ({ value, label: value
 const toneOptions = options(['Thân thiện', 'Chuyên nghiệp', 'Tư vấn', 'Thuyết phục', 'Trang trọng', 'Hài hước']);
 const styleOptions = options(['Hướng dẫn', 'SEO', 'Chuyên gia', 'Kể chuyện', 'Danh sách', 'Tin tức']);
 
-export function WritingFields({ children }: { children?: ReactNode }) {
+export function WritingFields({ children, maxWords }: { children?: ReactNode; maxWords?: number | null }) {
+  const limit = Math.max(600, Math.min(2500, maxWords ?? 2500));
+  const lengthLabel = limit === 600 ? 'Độ dài (600 từ)' : `Độ dài (600–${limit} từ)`;
   return <>
     <div className="schedule-form-grid">
       <Form.Item name="keyword" label="Từ khóa" rules={[{ required: true, whitespace: true, message: 'Nhập từ khóa.' }]}>
         <Input maxLength={500} placeholder="Ví dụ: dịch vụ thiết kế website" />
       </Form.Item>
-      <Form.Item name="length" label="Độ dài (600–2500 từ)" rules={[
-        { required: true, message: 'Nhập từ 600 đến 2500 từ.' },
-        { type: 'integer', min: 600, max: 2500, message: 'Độ dài phải là số nguyên từ 600 đến 2500 từ.' },
+      <Form.Item name="length" label={lengthLabel} rules={[
+        { required: true, message: limit === 600 ? 'Nhập 600 từ.' : `Nhập từ 600 đến ${limit} từ.` },
+        { type: 'integer', min: 600, max: limit, message: limit === 600 ? 'Gói chỉ cho phép bài 600 từ.' : `Độ dài phải là số nguyên từ 600 đến ${limit} từ.` },
       ]}><InputNumber step={1} changeOnBlur={false} /></Form.Item>
       <Form.Item name="tone" label="Giọng văn" rules={[{ required: true, message: 'Chọn giọng văn.' }]}>
         <Select options={toneOptions} placeholder="Chọn giọng văn" />

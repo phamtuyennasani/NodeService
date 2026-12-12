@@ -327,6 +327,7 @@ function mount(config: Config) {
           <option value="site">Key trên website</option>
           <option value="crm">Key đã lưu trong CRM</option>
         </select></label>
+        <label class="own-key-option source-confirm" hidden><input type="checkbox"><span></span></label>
         <div class="language-field" role="group" aria-labelledby="ai-language-label" hidden>
           <div class="language-source"><span id="ai-language-label" class="language-label">Ngôn ngữ bản gốc</span>
             <span class="source-language"><span class="source-language-name"></span><span class="language-code"></span></span>
@@ -345,7 +346,7 @@ function mount(config: Config) {
         <label class="field length-field">Độ dài <span>(600–2500 từ)</span><input name="length" type="number" min="600" max="2500" step="1" required></label>
         <label class="field">Hướng dẫn thêm <span>(không bắt buộc)</span><textarea name="instructions" maxlength="4000" rows="3" placeholder="Yêu cầu bổ sung cho bài viết"></textarea></label>
         <label class="research-option"><input name="use_research" type="checkbox" checked><span>Sử dụng dữ liệu tìm kiếm để hỗ trợ viết bài</span></label>
-        <div class="form-actions"><small>Nội dung sẽ được xem trước trước khi điền vào form.</small><button type="submit" class="primary submit"><span>Viết ngay</span><span class="button-arrow" aria-hidden="true">→</span></button></div>
+        <div class="form-actions"><small>Kiểm tra bản nháp trước khi điền vào biểu mẫu.</small><button type="submit" class="primary submit"><span>Viết ngay</span><span class="button-arrow" aria-hidden="true">→</span></button></div>
       </form>
       <section class="activity" aria-label="Tiến trình viết bài" tabindex="-1" hidden>
         <div class="writing-only writing-visual" aria-hidden="true">
@@ -432,14 +433,18 @@ function mount(config: Config) {
   const ownKeyToggle = select<HTMLInputElement>('.own-key-toggle');
   const privateSource = select<HTMLLabelElement>('.private-source');
   const privateSelect = select<HTMLSelectElement>('.private-source select');
+  const sourceConfirm = select<HTMLLabelElement>('.source-confirm');
+  const confirmInput = select<HTMLInputElement>('.source-confirm input');
+  let draftSource: string | undefined;
   let widgetKey: { id: string; model: string } | undefined;
-  let credits: { active: boolean; today: number; month: number } | undefined;
+  let credits: { active: boolean; today: number; month: number; max_length?: number | null } | undefined;
   let serviceProblem = '';
   let websiteKeyMode = keyMode;
   let personalModel = personalCredentials?.model ?? '';
   let personalAvailable = Boolean(personalCredentials);
   let catalogReady = !modelsEndpoint;
   let serviceAvailable = true;
+  let retryCreditOnly = false;
   let explicitChoice = Boolean(grant);
   let model = select<HTMLInputElement | HTMLSelectElement>('[name="model"]');
   if (modelsEndpoint || (keyMode !== 'own' && config.models)) {
@@ -485,12 +490,16 @@ function mount(config: Config) {
   }
   tone.value = toneOptions.includes(config.defaults?.tone ?? '') ? config.defaults!.tone! : 'Thân thiện';
   style.value = styleOptions.includes(config.defaults?.style ?? '') ? config.defaults!.style! : 'Hướng dẫn';
-  select<HTMLInputElement>('[name="length"]').value = String(config.defaults?.length ?? 800);
+  const wordCount = select<HTMLInputElement>('[name="length"]');
+  const defaultLength = config.defaults?.length ?? 800;
+  let editedLength = false;
+  wordCount.value = String(defaultLength);
+  wordCount.oninput = () => { editedLength = true; };
   select<HTMLTextAreaElement>('[name="instructions"]').value = config.defaults?.instructions ?? '';
   useResearch.checked = config.defaults?.use_research ?? true;
   const searchable = Array.from(form.querySelectorAll<HTMLSelectElement>('select[name]'), searchableSelect);
 
-  let pending: { body: string; id: string; jobId?: string; readToken?: string } | undefined;
+  let pending: { body: string; id: string; jobId?: string; readToken?: string; unconfirmedCredit?: boolean } | undefined;
   let controller: AbortController | undefined;
   let catalogRequest: AbortController | undefined;
   type Draft = { article: Article; job: Preview; keyword: string; locale: string };
@@ -513,7 +522,7 @@ function mount(config: Config) {
   function updateSubmit() {
     searchable.forEach(control => control.sync());
     const busy = Boolean(controller || translating || applying);
-    submit.disabled = Boolean(busy || catalogRequest || !catalogReady ||
+    submit.disabled = Boolean(busy || catalogRequest || !catalogReady || (!sourceConfirm.hidden && !confirmInput.checked) ||
       (keyMode === 'own' ? !personalAvailable : model instanceof HTMLSelectElement && model.disabled));
     close.disabled = busy;
     accept.disabled = busy || !drafts.has(sourceLocale) || Boolean(translationRequested && languages?.targets.some(locale => !drafts.has(locale)));
@@ -529,8 +538,18 @@ function mount(config: Config) {
     return keyMode === 'own' && (!personalCredentials || privateSelect.value === 'crm') ? widgetKey : undefined;
   }
 
+  function sourceId() {
+    return keyMode === 'own' ? selectedWidgetKey()?.id ?? 'site' : 'service';
+  }
+
   function updateKeyChoice() {
+    sourceConfirm.hidden = true;
+    confirmInput.checked = false;
     keyMode = websiteKeyMode === 'own' || ownKeyToggle.checked ? 'own' : 'service';
+    const limit = keyMode === 'service' && credits?.max_length != null ? Math.max(600, Math.min(2500, credits.max_length)) : 2500;
+    wordCount.max = String(limit);
+    select('.length-field span').textContent = limit === 600 ? '(600 từ)' : `(600–${limit} từ)`;
+    if (!editedLength) wordCount.value = String(Math.min(defaultLength, limit));
     ownKeyOption.hidden = !catalogReady || websiteKeyMode === 'own' || !personalAvailable;
     privateSource.hidden = !catalogReady || keyMode !== 'own' || !widgetKey || !personalCredentials;
     modelLabel.hidden = !catalogReady || keyMode === 'own';
@@ -538,6 +557,7 @@ function mount(config: Config) {
     if (selected) intro.textContent = `Key đã lưu trong CRM · ${selected.model} · Không trừ tín dụng.`;
     else if (keyMode === 'own') intro.textContent = personalCredentials && (credits || widgetKey)
       ? 'Key trên website · Không trừ tín dụng.' : 'Mô tả nội dung cần triển khai.';
+    else if (retryCreditOnly) intro.textContent = 'Đã hết lượt. Giữ nguyên nội dung và bấm Viết ngay để kiểm tra yêu cầu vừa gửi.';
     else if (credits) intro.textContent = serviceProblem || `Tín dụng CRM · Còn ${credits.month} bài trong tháng, ${credits.today} lượt hôm nay.`;
     else intro.textContent = 'Chọn model và mô tả nội dung cần triển khai.';
     // Keep the allocated model selection intact when switching to a private key.
@@ -550,6 +570,19 @@ function mount(config: Config) {
     updateKeyChoice();
   };
   privateSelect.onchange = updateKeyChoice;
+  confirmInput.onchange = updateSubmit;
+
+  function restoreKeyChoice() {
+    // Refresh permissions on every open, but keep the payment choice with the draft.
+    ownKeyToggle.checked = Boolean(personalAvailable && draftSource && draftSource !== 'service');
+    privateSelect.value = widgetKey && draftSource === widgetKey.id ? 'crm' : 'site';
+    updateKeyChoice();
+    if (draftSource && draftSource !== sourceId() && (keyMode === 'own' ? personalAvailable : serviceAvailable)) {
+      const label = keyMode === 'service' ? 'tín dụng' : selectedWidgetKey() ? 'key đã lưu trong CRM' : 'key trên website';
+      select('.source-confirm span').textContent = `Nguồn viết đã thay đổi. Tôi đồng ý dùng ${label} cho bản nháp này.`;
+      sourceConfirm.hidden = false;
+    }
+  }
 
   function clearWritingTimer() {
     window.clearInterval(writingTimer);
@@ -595,11 +628,11 @@ function mount(config: Config) {
     const loading = new AbortController();
     catalogRequest = loading;
     catalogReady = false;
-    ownKeyToggle.checked = false;
+    sourceConfirm.hidden = true;
     privateSource.hidden = true;
-    privateSelect.value = 'site';
     widgetKey = undefined;
     credits = undefined;
+    retryCreditOnly = false;
     serviceProblem = '';
     intro.textContent = 'Đang kiểm tra nguồn viết bài…';
     ownKeyOption.hidden = true;
@@ -632,7 +665,7 @@ function mount(config: Config) {
         showLaunch();
         serviceAvailable = false;
         menu.replaceChildren(new Option(personalModel, personalModel));
-        updateKeyChoice();
+        restoreKeyChoice();
         if (!personalAvailable) setStatus(grant
           ? 'Cấu hình key riêng trên website hoặc cho phép widget dùng key trong CRM ở mục Website → Widget viết bài.'
           : 'Website dùng key riêng. Quản trị viên cần cấu hình Base URL, API key và model ở backend Laravel.', true);
@@ -652,8 +685,11 @@ function mount(config: Config) {
       serviceProblem = credits && !credits.active ? 'Gói tín dụng chưa có hiệu lực hoặc đã hết hạn.'
         : credits && !credits.month ? 'Đã hết tín dụng tháng này.'
         : credits && !credits.today ? 'Đã hết lượt viết hôm nay.'
+        : credits?.max_length != null && credits.max_length < 600 ? 'Gói chưa cho phép viết tối thiểu 600 từ. Hãy liên hệ quản trị viên.'
         : !options.length ? 'Website chưa có model được cấp.' : '';
-      serviceAvailable = !serviceProblem;
+      // The server may have reserved the last credit before the connection dropped.
+      retryCreditOnly = Boolean(pending?.unconfirmedCredit && credits?.active && (!credits.month || !credits.today) && options.length);
+      serviceAvailable = !serviceProblem || retryCreditOnly;
       if (options.length) {
         if (selected && options.some((option: HTMLOptionElement) => option.value === selected)) menu.value = selected;
         menu.disabled = false;
@@ -661,7 +697,7 @@ function mount(config: Config) {
         menu.add(new Option('Website chưa có model được cấp.', ''));
       }
       if (serviceProblem && !credits) setStatus(serviceProblem, true);
-      updateKeyChoice();
+      restoreKeyChoice();
     } catch (error) {
       if (!loading.signal.aborted) {
         catalogReady = false;
@@ -856,6 +892,7 @@ function mount(config: Config) {
       setStatus();
       return true;
     } catch (error) {
+      if (!task.jobId && grant && input.key_mode === 'service') task.unconfirmedCredit = error instanceof TypeError;
       const original = drafts.get(sourceLocale);
       if (original) showArticle(original);
       if (!running.signal.aborted) setStatus(error instanceof Error ? error.message : isTranslation ? 'Gửi yêu cầu dịch thất bại.' : 'Gửi yêu cầu thất bại.', true);
@@ -900,6 +937,7 @@ function mount(config: Config) {
   translate.onclick = () => { void translateDrafts(); };
 
   function resetSession() {
+    draftSource = undefined;
     pending = undefined;
     drafts.clear();
     previewLocale = sourceLocale;
@@ -912,7 +950,7 @@ function mount(config: Config) {
     model.value = personalCredentials?.model ?? config.defaults?.model ?? (model instanceof HTMLSelectElement ? model.options[0]?.value ?? '' : '');
     tone.value = toneOptions.includes(config.defaults?.tone ?? '') ? config.defaults!.tone! : 'Thân thiện';
     style.value = styleOptions.includes(config.defaults?.style ?? '') ? config.defaults!.style! : 'Hướng dẫn';
-    select<HTMLInputElement>('[name="length"]').value = String(config.defaults?.length ?? 800);
+    editedLength = false;
     select<HTMLTextAreaElement>('[name="instructions"]').value = config.defaults?.instructions ?? '';
     useResearch.checked = config.defaults?.use_research ?? true;
     translate.textContent = 'Dịch sang các ngôn ngữ khác';
@@ -935,6 +973,11 @@ function mount(config: Config) {
   dialog.addEventListener('cancel', event => { if (controller || translating || applying) event.preventDefault(); });
   dialog.addEventListener('close', () => {
     launch.setAttribute('aria-expanded', 'false');
+    if (catalogReady && (keyMode === 'own' ? personalAvailable : serviceAvailable) &&
+        (sourceConfirm.hidden || confirmInput.checked) &&
+        (draftSource || ownKeyToggle.checked || select<HTMLInputElement>('[name="keyword"]').value.trim())) {
+      draftSource = sourceId();
+    }
     controller?.abort();
     catalogRequest?.abort();
     catalogRequest = undefined;
@@ -989,6 +1032,10 @@ function mount(config: Config) {
         use_research: useResearch.checked,
       };
       const body = JSON.stringify(originalRequest);
+      if (keyMode === 'service' && retryCreditOnly && pending?.body !== body) {
+        setStatus('Đã hết lượt. Bạn chỉ có thể gửi lại yêu cầu cũ với nội dung ban đầu.', true);
+        return;
+      }
       if (new TextEncoder().encode(body).length > WIDGET_REQUEST_BODY_LIMIT) throw new Error('Nội dung yêu cầu vượt giới hạn chuyển ngữ.');
       void run(body);
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Không đọc được bản gốc.', true); }
