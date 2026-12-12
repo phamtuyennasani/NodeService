@@ -174,6 +174,10 @@ class AiPreviewController extends Controller
             'length' => ['required', 'integer', 'min:600', 'max:2500'],
             'use_research' => ['sometimes', 'boolean'],
             'instructions' => ['sometimes', 'string', 'max:4000'],
+            'expected_quota' => ['sometimes', 'array:mode,credit_hold,credit_value_vnd'],
+            'expected_quota.mode' => ['required_with:expected_quota', 'in:articles,credits'],
+            'expected_quota.credit_hold' => ['required_if:expected_quota.mode,credits', 'integer', 'min:1'],
+            'expected_quota.credit_value_vnd' => ['required_if:expected_quota.mode,credits', 'integer', 'min:1'],
         ]);
         // Thứ tự và giá trị chuẩn hóa ổn định khi thử lại cùng yêu cầu.
         $payload = [
@@ -187,6 +191,9 @@ class AiPreviewController extends Controller
         ];
         if (array_key_exists('instructions', $input)) {
             $payload['instructions'] = trim($input['instructions']);
+        }
+        if (isset($input['expected_quota'])) {
+            $payload['expected_quota'] = $input['expected_quota'];
         }
         $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
         $scope = ['website_id' => (string) $website->getKey(), 'idempotency_key' => $key];
@@ -252,6 +259,8 @@ class AiPreviewController extends Controller
 Thêm giới hạn tần suất theo người dùng/website phù hợp với ứng dụng. Xử lý `ConnectionException`/timeout thành JSON HTTP 502 hoặc 504 trong exception handler; giữ ánh xạ để thử lại, không tạo khóa mới. Nếu cho phép `exclude_content_ids`, xác thực và chuyển tiếp danh sách theo [hợp đồng danh mục nội bộ](laravel-internal-links.md). Ví dụ trên không nhận provider hoặc API key từ trình duyệt vì đang dùng key dịch vụ.
 
 ## Cấu hình widget và kết quả
+
+Với gói Credit, route lấy model cần chuyển tiếp `quota_mode`, `credit_value_vnd`, `credits`, `data[].credit_hold` và `data[].credit_holds` từ `GET /v1/models`. Widget dùng bảng `credit_holds` để cập nhật khoản giữ khi người dùng thay đổi độ dài bài hoặc model. Khi tạo bài, chuyển tiếp `expected_quota` như ví dụ trên. CRM tính lại hạn mức ở máy chủ và trả lỗi `409 quota_changed` nếu gói hoặc mức tạm giữ đã thay đổi. Người viết mở lại widget để xác nhận giá mới. Bản nhúng trực tiếp bằng chữ ký website đã hỗ trợ các trường này.
 
 Adapter dùng meta `csrf-token` và thêm `endpoint: '/admin/ai/previews'`, `modelsEndpoint: '/admin/ai/models'` trong `AIWriter.mount`. Hai URL dùng cùng origin với trang biên tập để xác thực bằng session và CSRF. Tải JavaScript từ `/widget/v1/ai-writer.js` của CRM.
 

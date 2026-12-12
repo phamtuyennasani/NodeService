@@ -39,7 +39,9 @@ function WidgetAccess({ site, reload }: { site: Website; reload: () => void }) {
     {!ready && <Alert showIcon type="info" title="Hoàn tất kết nối ở tab Kết nối API"
       description={site.token_hint ? 'Tạo khóa máy chủ trên website rồi đăng ký khóa công khai trong CRM.' :
         'Cấp token, lưu vào backend của website rồi đăng ký khóa ký máy chủ.'} />}
-    <p>{site.key_mode === 'service'
+    <p>{site.quota_mode === 'credits'
+      ? 'Widget dùng chung số dư Credit với CRM. Khi viết bằng key riêng, bạn không bị trừ Credit.'
+      : site.key_mode === 'service'
       ? 'Widget dùng chung tín dụng tháng với CRM. Khi có key riêng, bạn có thể chọn “Dùng key riêng” để viết mà không trừ tín dụng.'
       : 'Widget cần một API key riêng. Bạn có thể cấu hình trên website hoặc cho phép dùng key đã lưu trong CRM.'}</p>
     {key ? <>

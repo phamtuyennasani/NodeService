@@ -5,6 +5,7 @@
  * Do not publish, redistribute, or disclose private source code, credentials,
  * or configuration without the owner's explicit authorization.
  */
+import { creditHoldAt, type CreditQuote } from '../src/credit-quote.js';
 import createDOMPurify from 'dompurify';
 import { sanitizeArticleStyle } from '../src/article-styles';
 import type { SeoReport } from '../src/worker/seo';
@@ -438,6 +439,9 @@ function mount(config: Config) {
   let draftSource: string | undefined;
   let widgetKey: { id: string; model: string } | undefined;
   let credits: { active: boolean; today: number; month: number; max_length?: number | null } | undefined;
+  const holds = new Map<string, CreditQuote & { label: string }>();
+  let creditValue: number | undefined;
+  let articleQuota = false;
   let serviceProblem = '';
   let websiteKeyMode = keyMode;
   let personalModel = personalCredentials?.model ?? '';
@@ -494,7 +498,10 @@ function mount(config: Config) {
   const defaultLength = config.defaults?.length ?? 800;
   let editedLength = false;
   wordCount.value = String(defaultLength);
-  wordCount.oninput = () => { editedLength = true; };
+  wordCount.oninput = () => {
+    editedLength = true;
+    if (creditValue && keyMode === 'service') { showCreditBalance(); updateSubmit(); }
+  };
   select<HTMLTextAreaElement>('[name="instructions"]').value = config.defaults?.instructions ?? '';
   useResearch.checked = config.defaults?.use_research ?? true;
   const searchable = Array.from(form.querySelectorAll<HTMLSelectElement>('select[name]'), searchableSelect);
@@ -519,11 +526,42 @@ function mount(config: Config) {
     activity.hidden = !message && !controller;
   }
 
+  function modelHold(id: string) {
+    const words = editedLength ? Number(wordCount.value) : Math.min(defaultLength, credits?.max_length ?? 2500);
+    return creditHoldAt(holds.get(id), words);
+  }
+
+  function insufficientCredit() {
+    return Boolean(creditValue && credits && (modelHold(model.value) ?? Infinity) > Math.min(credits.today, credits.month));
+  }
+
+  function showCreditBalance() {
+    if (!creditValue || !credits || keyMode !== 'service') return;
+    const format = (n: number) => n.toLocaleString('vi-VN');
+    const balance = `Còn ${format(credits.month)} Credit tháng này, ${format(credits.today)} hôm nay.`;
+    if (model instanceof HTMLSelectElement) {
+      for (const option of model.options) {
+        const quote = holds.get(option.value);
+        if (!quote) continue;
+        const label = `${quote.label} · Giữ ${format(modelHold(option.value)!)} Credit`;
+        if (label !== option.text) option.text = label;
+      }
+    }
+    const hold = modelHold(model.value);
+    intro.textContent = retryCreditOnly ? 'Giữ nguyên nội dung và bấm Viết ngay để kiểm tra yêu cầu vừa gửi.' :
+      serviceProblem || (hold ? `${balance} Tạm giữ ${format(hold)} Credit. ${insufficientCredit()
+        ? 'Không đủ Credit cho model này.' : `1 Credit = ${format(creditValue)}đ. Tính cả lần thử lại và bài lỗi có phí. Hoàn phần dư.`}` : 'Chọn model có bảng giá.');
+  }
+
+  model.addEventListener('change', () => {
+    if (creditValue) { showCreditBalance(); updateSubmit(); }
+  });
+
   function updateSubmit() {
     searchable.forEach(control => control.sync());
     const busy = Boolean(controller || translating || applying);
     submit.disabled = Boolean(busy || catalogRequest || !catalogReady || (!sourceConfirm.hidden && !confirmInput.checked) ||
-      (keyMode === 'own' ? !personalAvailable : model instanceof HTMLSelectElement && model.disabled));
+      (keyMode === 'own' ? !personalAvailable : (model instanceof HTMLSelectElement && model.disabled) || (!retryCreditOnly && insufficientCredit())));
     close.disabled = busy;
     accept.disabled = busy || !drafts.has(sourceLocale) || Boolean(translationRequested && languages?.targets.some(locale => !drafts.has(locale)));
     translate.disabled = busy;
@@ -539,7 +577,7 @@ function mount(config: Config) {
   }
 
   function sourceId() {
-    return keyMode === 'own' ? selectedWidgetKey()?.id ?? 'site' : 'service';
+    return keyMode === 'own' ? selectedWidgetKey()?.id ?? 'site' : creditValue ? 'credits' : 'service';
   }
 
   function updateKeyChoice() {
@@ -554,9 +592,11 @@ function mount(config: Config) {
     privateSource.hidden = !catalogReady || keyMode !== 'own' || !widgetKey || !personalCredentials;
     modelLabel.hidden = !catalogReady || keyMode === 'own';
     const selected = selectedWidgetKey();
-    if (selected) intro.textContent = `Key đã lưu trong CRM · ${selected.model} · Không trừ tín dụng.`;
+    const unit = creditValue ? 'Credit' : 'tín dụng';
+    if (selected) intro.textContent = `Key đã lưu trong CRM · ${selected.model} · Không trừ ${unit}.`;
     else if (keyMode === 'own') intro.textContent = personalCredentials && (credits || widgetKey)
-      ? 'Key trên website · Không trừ tín dụng.' : 'Mô tả nội dung cần triển khai.';
+      ? `Key trên website · Không trừ ${unit}.` : 'Mô tả nội dung cần triển khai.';
+    else if (creditValue) showCreditBalance();
     else if (retryCreditOnly) intro.textContent = 'Đã hết lượt. Giữ nguyên nội dung và bấm Viết ngay để kiểm tra yêu cầu vừa gửi.';
     else if (credits) intro.textContent = serviceProblem || `Tín dụng CRM · Còn ${credits.month} bài trong tháng, ${credits.today} lượt hôm nay.`;
     else intro.textContent = 'Chọn model và mô tả nội dung cần triển khai.';
@@ -574,11 +614,11 @@ function mount(config: Config) {
 
   function restoreKeyChoice() {
     // Refresh permissions on every open, but keep the payment choice with the draft.
-    ownKeyToggle.checked = Boolean(personalAvailable && draftSource && draftSource !== 'service');
+    ownKeyToggle.checked = Boolean(personalAvailable && draftSource && draftSource !== 'service' && draftSource !== 'credits');
     privateSelect.value = widgetKey && draftSource === widgetKey.id ? 'crm' : 'site';
     updateKeyChoice();
     if (draftSource && draftSource !== sourceId() && (keyMode === 'own' ? personalAvailable : serviceAvailable)) {
-      const label = keyMode === 'service' ? 'tín dụng' : selectedWidgetKey() ? 'key đã lưu trong CRM' : 'key trên website';
+      const label = keyMode === 'service' ? (creditValue ? 'Credit' : 'tín dụng') : selectedWidgetKey() ? 'key đã lưu trong CRM' : 'key trên website';
       select('.source-confirm span').textContent = `Nguồn viết đã thay đổi. Tôi đồng ý dùng ${label} cho bản nháp này.`;
       sourceConfirm.hidden = false;
     }
@@ -632,6 +672,9 @@ function mount(config: Config) {
     privateSource.hidden = true;
     widgetKey = undefined;
     credits = undefined;
+    creditValue = undefined;
+    articleQuota = false;
+    holds.clear();
     retryCreditOnly = false;
     serviceProblem = '';
     intro.textContent = 'Đang kiểm tra nguồn viết bài…';
@@ -656,10 +699,17 @@ function mount(config: Config) {
         typeof response.model === 'string' ? response.model.trim() : '');
       if (grant && proofRequired && typeof response.widget_key?.id === 'string' && response.widget_key.id &&
           typeof response.widget_key.model === 'string' && response.widget_key.model) widgetKey = response.widget_key;
-      if (grant && websiteKeyMode === 'service') credits = response.credits;
+      if ((grant || response.quota_mode === 'credits') && websiteKeyMode === 'service') {
+        credits = response.credits;
+        articleQuota = response.quota_mode === 'articles';
+        if (response.quota_mode === 'credits') {
+          if (!credits || !Number.isSafeInteger(response.credit_value_vnd) || response.credit_value_vnd < 1) throw new Error('invalid_credit_config');
+          creditValue = response.credit_value_vnd;
+        }
+      }
       personalAvailable = grant ? Boolean(personalCredentials || widgetKey) : Boolean(personalCredentials) ||
         (response.has_own_credentials === true || websiteKeyMode === 'own' && response.own_key_configured !== false) && Boolean(personalModel);
-      explicitChoice = Boolean(grant) || websiteKeyMode === 'service' && personalAvailable;
+      explicitChoice = Boolean(grant || creditValue) || websiteKeyMode === 'service' && personalAvailable;
       if (websiteKeyMode === 'own') {
         catalogReady = true;
         showLaunch();
@@ -671,11 +721,21 @@ function mount(config: Config) {
           : 'Website dùng key riêng. Quản trị viên cần cấu hình Base URL, API key và model ở backend Laravel.', true);
         return;
       }
-      const options = response.data.map((row: { model?: unknown; display_name?: unknown; provider_display_name?: unknown } | null) => {
+      const options = response.data.map((row: { model?: unknown; display_name?: unknown; provider_display_name?: unknown; credit_hold?: unknown; credit_holds?: CreditQuote['credit_holds'] } | null) => {
         if (typeof row?.model !== 'string' || !row.model.trim() ||
             typeof row.display_name !== 'string' || !row.display_name.trim()) throw new Error('invalid_model');
         const label = typeof row.provider_display_name === 'string' && row.provider_display_name.trim()
           ? `${row.display_name} · ${row.provider_display_name}` : row.display_name;
+        if (creditValue) {
+          const hold = Number(row.credit_hold);
+          if (!Number.isFinite(hold) || hold <= 0) throw new Error('invalid_credit_hold');
+          if (row.credit_holds != null && (!Array.isArray(row.credit_holds) || row.credit_holds.some(
+            tier => !Number.isSafeInteger(tier.through) || !Number.isSafeInteger(tier.amount) || tier.amount <= 0))) {
+            throw new Error('invalid_credit_hold');
+          }
+          holds.set(row.model, { label, credit_hold: hold, credit_holds: row.credit_holds });
+          return new Option(`${label} · Giữ ${modelHold(row.model)!.toLocaleString('vi-VN')} Credit`, row.model);
+        }
         return new Option(label, row.model);
       });
       loading.signal.throwIfAborted();
@@ -683,19 +743,25 @@ function mount(config: Config) {
       showLaunch();
       menu.replaceChildren(...options);
       serviceProblem = credits && !credits.active ? 'Gói tín dụng chưa có hiệu lực hoặc đã hết hạn.'
-        : credits && !credits.month ? 'Đã hết tín dụng tháng này.'
-        : credits && !credits.today ? 'Đã hết lượt viết hôm nay.'
+        : credits && !credits.month ? (creditValue ? 'Đã hết Credit tháng này.' : 'Đã hết tín dụng tháng này.')
+        : credits && !credits.today ? (creditValue ? 'Đã hết Credit hôm nay.' : 'Đã hết lượt viết hôm nay.')
         : credits?.max_length != null && credits.max_length < 600 ? 'Gói chưa cho phép viết tối thiểu 600 từ. Hãy liên hệ quản trị viên.'
-        : !options.length ? 'Website chưa có model được cấp.' : '';
-      // The server may have reserved the last credit before the connection dropped.
-      retryCreditOnly = Boolean(pending?.unconfirmedCredit && credits?.active && (!credits.month || !credits.today) && options.length);
-      serviceAvailable = !serviceProblem || retryCreditOnly;
+        : !options.length ? (creditValue ? 'Chưa có model khả dụng có bảng giá.' : 'Website chưa có model được cấp.') : '';
       if (options.length) {
         if (selected && options.some((option: HTMLOptionElement) => option.value === selected)) menu.value = selected;
+        else if (credits && creditValue) {
+          const balance = Math.min(credits.today, credits.month);
+          const affordable = options.find((option: HTMLOptionElement) => (modelHold(option.value) ?? Infinity) <= balance);
+          if (affordable) menu.value = affordable.value;
+        }
         menu.disabled = false;
       } else {
         menu.add(new Option('Website chưa có model được cấp.', ''));
       }
+      // A lost response may have reserved the last available Credit.
+      retryCreditOnly = Boolean(pending?.unconfirmedCredit && credits?.active &&
+        (!credits.month || !credits.today || insufficientCredit()) && options.length);
+      serviceAvailable = !serviceProblem || retryCreditOnly;
       if (serviceProblem && !credits) setStatus(serviceProblem, true);
       restoreKeyChoice();
     } catch (error) {
@@ -892,7 +958,7 @@ function mount(config: Config) {
       setStatus();
       return true;
     } catch (error) {
-      if (!task.jobId && grant && input.key_mode === 'service') task.unconfirmedCredit = error instanceof TypeError;
+      if (!task.jobId && (grant || creditValue) && input.key_mode === 'service') task.unconfirmedCredit = error instanceof TypeError;
       const original = drafts.get(sourceLocale);
       if (original) showArticle(original);
       if (!running.signal.aborted) setStatus(error instanceof Error ? error.message : isTranslation ? 'Gửi yêu cầu dịch thất bại.' : 'Gửi yêu cầu thất bại.', true);
@@ -1026,7 +1092,11 @@ function mount(config: Config) {
       delete requestBody.keyAI;
     }
     try {
+      const expected = keyMode !== 'service' ? undefined : creditValue ?
+        { mode: 'credits', credit_value_vnd: creditValue, credit_hold: modelHold(model.value) } :
+        articleQuota ? { mode: 'articles' } : undefined;
       originalRequest = { ...requestBody,
+        ...(expected ? { expected_quota: expected } : {}),
         ...(articleRef ? { article_ref: articleRef } : {}),
         ...(languages ? { languages, locale: sourceLocale } : {}),
         use_research: useResearch.checked,

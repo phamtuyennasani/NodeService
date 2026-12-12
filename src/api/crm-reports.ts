@@ -30,7 +30,7 @@ const reportFilters = listSchema.pick({ customer_id: true, website_id: true, fro
 const jobsSchema = listSchema.extend({ article_group_id: idSchema.optional(), status: z.enum(['scheduled', 'queued', 'writing', 'ready', 'completed', 'failed', 'canceled']).optional(), source: z.enum(['scheduled', 'schedule', 'preview', 'immediate', 'widget', 'rewrite']).optional(), provider: providerIdSchema.optional(), key_mode: z.enum(['own', 'service']).optional(), date_basis: z.literal('cost').optional(), issue: z.enum(['queue', 'overdue', 'future', 'stale', 'unpriced']).optional() })
 const deliveriesSchema = listSchema.extend({ status: z.enum(['pending', 'sending', 'delivered', 'failed']).optional(), event: z.enum(['article.ready', 'article.failed']).optional(), issue: z.enum(['queue', 'stale']).optional() })
 const idParams = z.object({ id: idSchema })
-const scheduleFields = z.object({ saved_connection: idSchema.optional(), customer_id: idSchema.optional(), website_id: idSchema, model: writingFields.shape.model, keyword: z.string().trim().min(1).max(500), tone: z.string().trim().min(1).max(240), style: z.string().trim().min(1).max(500), length: articleLengthSchema, instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, ...articleIdentityFields, languages: writingFields.shape.languages, locale: writingFields.shape.locale, translation_source: writingFields.shape.translation_source, use_research: z.boolean().default(true), scheduled_at: timestampSchema }).strict()
+const scheduleFields = z.object({ expected_quota: writingFields.shape.expected_quota, saved_connection: idSchema.optional(), customer_id: idSchema.optional(), website_id: idSchema, model: writingFields.shape.model, keyword: z.string().trim().min(1).max(500), tone: z.string().trim().min(1).max(240), style: z.string().trim().min(1).max(500), length: articleLengthSchema, instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, ...articleIdentityFields, languages: writingFields.shape.languages, locale: writingFields.shape.locale, translation_source: writingFields.shape.translation_source, use_research: z.boolean().default(true), scheduled_at: timestampSchema }).strict()
 const immediateFields = scheduleFields.omit({ scheduled_at: true }).extend({ exclude_content_ids: excludedContentIdsSchema.optional(),
   keyword_selection: z.object({ analysis_id: idSchema, candidate_id: z.string().regex(/^[a-f0-9]{24}$/) }).strict().optional() })
 const rewriteFields = z.object({ instructions: z.string().trim().max(4000).optional(), base_url: writingFields.shape.base_url, keyAI: writingFields.shape.keyAI, key_mode: writingFields.shape.key_mode, exclude_content_ids: excludedContentIdsSchema.optional() }).strict()
@@ -331,7 +331,7 @@ export function registerReports(app: FastifyInstance, db: Database, config: Conf
       webhook_secret: site.webhook_secret ?? null,
       ...(owner ? { personal: { owner, savedConnection: fields.saved_connection, publish } } : {}),
     } satisfies Site, clientId, {
-      model: fields.model,
+      model: fields.model, expected_quota: fields.expected_quota,
       ...languageMetadata(fields),
       article_ref: fields.article_ref, translation_of_job_id: fields.translation_of_job_id,
       keyword: fields.keyword,
@@ -682,6 +682,12 @@ export function registerReports(app: FastifyInstance, db: Database, config: Conf
       const session = sessionOf(client)
       const job = await collection<any>(client, 'jobs').findOne({ _id: id }, { session })
       if (!job) throw notFound()
+      if (job.quota_mode === 'credits' && job.status === 'queued' && await collection(client, 'ai_attempts').findOne({ job_id: id }, { session, projection: { _id: 1 } })) {
+        throw new ApiError(409, 'job_in_progress', 'Yêu cầu đã gọi AI và đang chờ xử lý tiếp. Chờ chốt Credit trước khi xóa.')
+      }
+      if (job.quota_mode === 'credits' && await collection(client, 'quota_reservations').findOne({ job_id: id, pending_cost: true }, { session })) {
+        throw new ApiError(409, 'pending_credit_cost', 'Đối soát Credit trong hồ sơ khách hàng trước khi xóa bài.')
+      }
       // Serialize source deletion with creation of another job for this website.
       await collection(client, 'sites').updateOne({ _id: job.site_id }, { $inc: { relation_version: 1 } }, { session })
       if (job.status === 'writing') throw new ApiError(409, 'job_in_progress', 'Không thể xóa yêu cầu đang được xử lý. Hãy chờ tiến trình kết thúc rồi thử lại.')

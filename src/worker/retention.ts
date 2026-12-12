@@ -108,6 +108,7 @@ export async function runRetentionOnce(db: Database, settings: RetentionSettings
           if (!(await jobs.updateOne(filter, {
             $inc: { retention_version: 1 }, $set: { retention_checked_at: currentTime() },
           }, { session })).matchedCount) return null
+          if (job.quota_mode === 'credits' && await collection(source, 'quota_reservations').findOne({ job_id: job._id, pending_cost: true }, { session })) return null
           if (await jobs.findOne({ source_article_id: job._id, status: { $in: activeJobs } }, { session, projection: { _id: 1 } })) return null
           const deliveries = await collection(source, 'webhook_deliveries').find({ job_id: job._id }, { session, projection: { _id: 1, status: 1 } }).toArray()
           if (deliveries.some(delivery => delivery.status === 'pending' || delivery.status === 'sending')) return null

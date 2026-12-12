@@ -265,7 +265,7 @@ export function useCatalog(path: '/customers' | '/websites', selected?: string |
   const [search, setSearch] = useState('');
   const q = useSearchValue(search);
   type CatalogEntry = {
-    id: string; name: string; customer_id?: string; key_mode?: 'own' | 'service';
+    id: string; name: string; customer_id?: string; key_mode?: 'own' | 'service'; quota_mode?: 'articles' | 'credits'; credit_value_vnd?: number | null; allowed_models?: string[];
     webhook_url?: string | null; webhook_secret_configured?: boolean;
   };
   const list = useResource<{ data: CatalogEntry[] }>(enabled ? withQuery(path, { q, limit: 50, customer_id: customerId }) : null);

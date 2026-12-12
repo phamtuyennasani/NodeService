@@ -4,6 +4,8 @@ import { collection, sessionOf, type MongoSource } from '../db.js'
 import { ApiError } from './errors.js'
 import { serviceKeyState } from '../provider-key.js'
 import type { Package } from './quota.js'
+import { creditHolds } from './credits.js'
+import type { CreditQuote } from '../credit-quote.js'
 
 export const modelIdSchema = z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9._/-]+$/)
 export const providerIdSchema = z.union([
@@ -11,7 +13,7 @@ export const providerIdSchema = z.union([
   z.string().regex(/^openai-compatible-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
 ]).transform(value => value as Provider)
 
-export interface AvailableModel {
+export interface AvailableModel extends CreditQuote {
   provider: Provider
   model: string
   display_name: string
@@ -35,15 +37,22 @@ export async function listAvailableModels(db: MongoSource, allowed?: string[]): 
     .sort((a, b) => a.display_name.localeCompare(b.display_name) || a.model.localeCompare(b.model))
 }
 
-export async function listModelsForCustomer(db: MongoSource, config: Config, customer: Pick<Package, 'key_mode' | 'allowed_models'>): Promise<AvailableModel[]> {
+export async function listModelsForCustomer(db: MongoSource, config: Config, customer: Pick<Package, 'key_mode' | 'allowed_models' | 'quota_mode' | 'credit_value_vnd'> & { max_length?: number | null }): Promise<AvailableModel[]> {
   const service = customer.key_mode === 'service'
-  const models = await listAvailableModels(db, service ? customer.allowed_models ?? [] : undefined)
+  const credits = service && customer.quota_mode === 'credits'
+  const models = await listAvailableModels(db, service && !credits ? customer.allowed_models ?? [] : undefined)
   const configured = await collection<{ _id: Provider, base_url?: string | null, encrypted_api_key?: string | null }>(db, 'ai_providers')
     .find({ enabled: true }, { session: sessionOf(db) }).toArray()
   const ready = new Set(configured.filter(row =>
     (!isCompatibleProvider(row._id) || Boolean(row.base_url))
     && (!service || serviceKeyState(row._id, row.encrypted_api_key, config) === 'ready')).map(row => row._id))
-  return models.filter(model => ready.has(model.provider))
+  const usable = models.filter(model => ready.has(model.provider))
+  if (!credits) return usable
+  const holds = await creditHolds(db, config, customer, usable)
+  return usable.flatMap(model => {
+    const hold = holds.get(model.model)
+    return hold ? [{ ...model, credit_hold: hold.amount, credit_holds: hold.credit_holds }] : []
+  })
 }
 
 function unavailable(model: string) {

@@ -1,3 +1,4 @@
+import { creditHoldAt, type CreditQuote } from '../../src/credit-quote.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, DatePicker, Descriptions, Drawer, Form, Grid, Input, Modal, Popconfirm, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from 'antd';
 import { ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined, ControlOutlined, DeleteOutlined, FilePdfOutlined, MinusCircleOutlined, ReloadOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons';
@@ -176,8 +177,17 @@ export function ScheduleModal({ open, onClose, onCreated, immediate = false, pre
   const customers = useCatalog('/customers', customerId, undefined, opened);
   const ownKey = customers.selected?.key_mode === 'own';
   const websites = useCatalog('/websites', undefined, customerId, opened);
-  const providers = useResource<{ data: { provider: string; display_name: string; enabled: boolean; models: { model: string; display_name: string; enabled: boolean }[] }[] }>(opened ? '/providers' : null);
-  const models = (providers.data?.data ?? []).flatMap(provider => provider.enabled ? provider.models.filter(model => model.enabled).map(model => ({ value: model.model, label: `${model.display_name} · ${provider.display_name}` })) : []);
+  const customer = customers.selected;
+  const useCredits = customer?.quota_mode === 'credits';
+  const words = Form.useWatch('length', form);
+  const creditModels = useResource<Collection<{ model: string; display_name: string; provider: string; provider_display_name?: string; credit_hold: number } & CreditQuote>>(
+    opened && useCredits && customerId ? `/customers/${customerId}/models` : null);
+  const providers = useResource<{ data: { provider: string; display_name: string; enabled: boolean; models: { model: string; display_name: string; enabled: boolean }[] }[] }>(opened && !useCredits ? '/providers' : null);
+  const models = useCredits ? (creditModels.data?.data ?? []).map(item => ({
+    value: item.model, label: `${item.display_name} · ${item.provider_display_name ?? item.provider} · Giữ ${creditHoldAt(item, words)!.toLocaleString('vi-VN')} Credit`,
+  })) : (providers.data?.data ?? []).flatMap(provider => provider.enabled ? provider.models
+    .filter(model => model.enabled && (!customer?.allowed_models || customer.allowed_models.includes(model.model)))
+    .map(model => ({ value: model.model, label: `${model.display_name} · ${provider.display_name}` })) : []);
   const { message } = App.useApp();
   useEffect(() => {
     if (open && preset) {
@@ -190,6 +200,11 @@ export function ScheduleModal({ open, onClose, onCreated, immediate = false, pre
     setSaving(true);
     try {
       const payload = { ...values, length: Number(values.length) };
+      if (useCredits) {
+        const hold = creditHoldAt(creditModels.data?.data.find(m => m.model === values.model), payload.length);
+        if (!hold) throw new Error('Chọn model có bảng giá để giữ Credit.');
+        payload.expected_quota = { mode: 'credits', credit_value_vnd: customer.credit_value_vnd, credit_hold: hold };
+      }
       if (values.locale) payload.languages = { source: values.locale, targets: [] };
       if (!ownKey) { delete payload.base_url; delete payload.keyAI; }
       await mutate(immediate ? '/jobs' : '/schedules', 'POST', immediate ? payload : { ...payload, scheduled_at: submitVietnamTime(values.scheduled_at) });
@@ -216,7 +231,8 @@ export function ScheduleModal({ open, onClose, onCreated, immediate = false, pre
         <Alert type="info" showIcon title="Kết nối OpenAI Compatible" description="Nhập Base URL, API key và mã model của website. Không cần thêm nhà cung cấp hoặc model vào danh mục CRM." />
         <OwnKeyFields />
       </>}
-      <Form.Item name="model" label="Model AI" rules={ownKey ? [{ required: true, whitespace: true, message: 'Nhập mã model AI.' }, { pattern: /^[^\s\x00-\x1f\x7f]+$/, max: 160, transform: (value: string) => value?.trim(), message: 'Mã model tối đa 160 ký tự, không chứa khoảng trắng hoặc ký tự điều khiển.' }] : [{ required: true, message: 'Chọn model AI.' }]}>{ownKey ? <Input maxLength={160} autoComplete="off" placeholder="Mã model API của website" /> : <Select showSearch optionFilterProp="label" loading={providers.loading} options={models} placeholder="Chọn model" />}</Form.Item>
+      <ResourceError error={creditModels.error} onRetry={creditModels.reload} />
+      <Form.Item name="model" label="Model AI" rules={ownKey ? [{ required: true, whitespace: true, message: 'Nhập mã model AI.' }, { pattern: /^[^\s\x00-\x1f\x7f]+$/, max: 160, transform: (value: string) => value?.trim(), message: 'Mã model tối đa 160 ký tự, không chứa khoảng trắng hoặc ký tự điều khiển.' }] : [{ required: true, message: 'Chọn model AI.' }]}>{ownKey ? <Input maxLength={160} autoComplete="off" placeholder="Mã model API của website" /> : <Select showSearch optionFilterProp="label" loading={providers.loading || creditModels.loading} options={models} placeholder="Chọn model" />}</Form.Item>
       <WritingFields>
         {!immediate && <Form.Item name="scheduled_at" label="Thời gian viết (giờ Việt Nam)" rules={[{ required: true, message: 'Chọn thời gian viết.' }]}><DateTimeField seconds /></Form.Item>}
       </WritingFields>

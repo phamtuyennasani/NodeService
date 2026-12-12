@@ -23,10 +23,11 @@ function articleFields(locale: string) {
 
 export function widgetPreviewPage({ site, customer, csrfToken, defaultModel }: {
   site: { name: string; domain: string }
-  customer: { name: string; daily_limit: number | null; monthly_limit: number | null; max_length: number | null }
+  customer: { name: string; quota_mode?: 'articles' | 'credits'; daily_limit: number | null; monthly_limit: number | null; max_length: number | null }
   csrfToken: string
   defaultModel?: string
 }) {
+  const unit = customer.quota_mode === 'credits' ? 'Credit' : 'lượt'
   const defaultLength = Math.max(600, Math.min(1_500, customer.max_length ?? 1_500))
   const defaults = JSON.stringify({ length: defaultLength, use_research: true, ...(defaultModel ? { model: defaultModel } : {}) }).replace(/</g, '\\u003c')
   return `<!doctype html>
@@ -68,7 +69,7 @@ export function widgetPreviewPage({ site, customer, csrfToken, defaultModel }: {
   <main>
     <span class="badge">NODESERVICE / WIDGET KẾT NỐI CRM</span>
     <header><div><h1>Biên tập bài viết</h1><p>Khách hàng: <strong>${escapeHtml(customer.name)}</strong> · Website: ${escapeHtml(site.name)} (${escapeHtml(site.domain)})</p></div><div id="tools"></div></header>
-    <p class="note">Widget đang dùng tài khoản ${escapeHtml(customer.name)} trong CRM: ${escapeHtml(customer.daily_limit ?? 0)} lượt/ngày, ${escapeHtml(customer.monthly_limit ?? 0)} lượt/tháng. “Viết ngay” gửi yêu cầu thật về CRM, dùng chung quy trình nghiên cứu, lập dàn ý, viết bài và kiểm tra SEO. Bài viết được lưu trong CRM rồi trả đầy đủ về widget; yêu cầu sử dụng quota và có thể phát sinh chi phí AI. Dịch vụ CRM và worker cần đang chạy.</p>
+    <p class="note">Widget đang dùng tài khoản ${escapeHtml(customer.name)} trong CRM: ${escapeHtml(customer.daily_limit ?? 0)} ${unit}/ngày, ${escapeHtml(customer.monthly_limit ?? 0)} ${unit}/tháng. “Viết ngay” gửi yêu cầu thật về CRM, dùng chung quy trình nghiên cứu, lập dàn ý, viết bài và kiểm tra SEO. Bài viết được lưu trong CRM rồi trả đầy đủ về widget; yêu cầu sử dụng quota và có thể phát sinh chi phí AI. Dịch vụ CRM và worker cần đang chạy.</p>
     <form id="article">
       <p class="language-hint">Bản gốc <strong>tiếng Việt</strong>. Viết xong, bấm <strong>Dịch sang các ngôn ngữ khác</strong> để tạo bản <strong>tiếng Anh</strong>, rồi <strong>Áp dụng</strong> để điền cả hai tab.</p>
       <div class="article-tabs" role="tablist" aria-label="Ngôn ngữ bài viết">

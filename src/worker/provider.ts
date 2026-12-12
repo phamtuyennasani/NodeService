@@ -191,6 +191,8 @@ export interface GenerateInput {
     reasoningTokens?: number
     minimumOutputTokens?: Partial<Record<'outline' | 'article' | 'repair', number>>
   }
+  /** Per-call maximum approved by the Credit ledger, including reasoning. */
+  creditOutputLimit?: number
   signal: AbortSignal
   /** Generated text, reasoning or advancing token usage; excludes transport keepalives. */
   onChunk?: () => void
@@ -319,10 +321,11 @@ const positiveTokens = (value: unknown): number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(maxOutputTokens, value) : 0
 
 /** Reasoning is part of completion usage, so reserve room for it before the visible JSON. */
-function generationTokenLimit(base: number, input: Pick<GenerateInput, 'tokenBudget'>, stage: 'outline' | 'article' | 'repair') {
+function generationTokenLimit(base: number, input: Pick<GenerateInput, 'tokenBudget' | 'creditOutputLimit'>, stage: 'outline' | 'article' | 'repair') {
   const reasoning = positiveTokens(input.tokenBudget?.reasoningTokens)
   const reserve = reasoning ? Math.max(8_192, Math.ceil(reasoning * 1.5)) : 0
-  return Math.min(maxOutputTokens, Math.max(base + reserve, positiveTokens(input.tokenBudget?.minimumOutputTokens?.[stage])))
+  return Math.min(input.creditOutputLimit ?? maxOutputTokens, maxOutputTokens,
+    Math.max(base + reserve, positiveTokens(input.tokenBudget?.minimumOutputTokens?.[stage])))
 }
 
 type RepairField = 'Title' | 'SeoTitle' | 'Description' | 'Slug' | 'Content'
@@ -512,6 +515,16 @@ export function estimateGenerationTokens(input: Omit<GenerateInput, 'signal'> | 
   const schemaBytes = input.provider === 'openai' || input.provider === 'xai'
     ? Buffer.byteLength(JSON.stringify(task.schema)) : 0
   return task.maxTokens + 256 + Math.ceil((Buffer.byteLength(task.system) + Buffer.byteLength(task.prompt) + schemaBytes) / 2)
+}
+
+// Authorize the fully assembled prompt, including research, schema, links,
+// drafts and translations. Capacity estimates above are deliberately cheaper
+// and must not be used as the billable ceiling. Do not include credentials.
+export function creditRequestBound(input: Omit<GenerateInput, 'signal'>, stage: 'outline' | 'draft' | 'seo_repair') {
+  const task = stage === 'outline' ? outlineTask(input as GenerateInput)
+    : stage === 'seo_repair' ? repairTask(input as RepairInput).task : articleTask(input as GenerateInput)
+  const body = requestOf(input as GenerateInput, task).body
+  return { input: Buffer.byteLength(JSON.stringify(body)) + 512, output: task.maxTokens }
 }
 
 function requestOf(input: GenerateInput, { name, system, prompt, maxTokens, schema }: GenerationTask) {

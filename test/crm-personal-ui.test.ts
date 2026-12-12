@@ -13,9 +13,10 @@ import { digest, hashPassword } from '../src/security.js'
 import { widgetSignature } from '../src/widget-access.js'
 import { siteProofMessage } from '../src/site-proof.js'
 import { effectiveConfig } from '../src/runtime-settings.js'
+import { WorkerError } from '../src/worker/provider.js'
 import { runWriterOnce } from '../src/worker/writer.js'
 
-test('customer CRM: provision, OTP login, own website, widget downloads and writing without a CRM session, credits and scheduled publication', {
+for (const credits of [false, true]) test(`customer CRM (${credits ? 'actual-cost Credits' : 'article quota'}): provision, OTP, own website, widget without a CRM session and scheduled publication`, {
   skip: !process.env.CRM_TEST_MONGODB_URI, timeout: 120_000,
 }, async t => {
   const name = 'crm_personal_test_' + randomBytes(10).toString('hex')
@@ -27,6 +28,8 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
     } finally { await db.client.close() }
   })
   await migrate(db)
+  if (credits) await collection(db, 'model_prices').insertOne({ _id: randomUUID(), provider: 'openai',
+    model: 'gpt-4.1', effective_at: new Date(0), rates: { total: '1' } })
   const password = 'Test-only-password-42'
   await collection(db, 'users').insertOne({ _id: randomUUID(), role: 'root', username: 'admin',
     password_hash: await hashPassword(password), email: 'admin@example.test', email_revision: 1, email_verified_at: new Date() })
@@ -38,7 +41,7 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
     }, close() {},
   }))
   const origin = 'http://localhost:3280'
-  const config = { ...loadConfig(), origin, production: false, secureCookies: false, mongodbDatabase: name,
+  const config = { ...loadConfig(), origin, usdToVnd: 25_000, production: false, secureCookies: false, mongodbDatabase: name,
     encryptionKey: randomBytes(32), serviceKeys: { openai: 'test-service', anthropic: undefined, xai: undefined, 'openai-compatible': undefined },
     mail: { host: 'test.example.test', secure: true, port: 465, from: 'sender@example.test', allowInsecureLocal: false },
   }
@@ -107,20 +110,27 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await admin.getByText('Cấp tài khoản CRM cá nhân').click()
   await admin.getByLabel('Tên đăng nhập', { exact: true }).fill('editor')
   await admin.getByLabel('Mật khẩu ban đầu', { exact: true }).fill(password)
-  await select(admin, 'Gói viết bài', 'Cấp tín dụng tháng')
-  await admin.getByLabel('Tín dụng (số bài/tháng)', { exact: true }).fill('5')
-  // One daily credit goes to the widget, the last to a CRM request with a lost response.
-  await admin.getByLabel('Số bài/ngày', { exact: true }).fill('2')
+  if (credits) {
+    await select(admin, 'Gói viết bài', 'Cấp Credit theo chi phí')
+    await admin.getByLabel('Credit/tháng', { exact: true }).fill('5000')
+    await admin.getByLabel('Credit/ngày', { exact: true }).fill('4900')
+    assert.equal(await admin.getByLabel('Chi phí AI cho 1 Credit (đồng)', { exact: true }).inputValue(), '1')
+    assert.equal(await admin.locator('.ant-modal').getByText('Model được phép').count(), 0)
+  } else {
+    await select(admin, 'Gói viết bài', 'Cấp tín dụng tháng')
+    await admin.getByLabel('Tín dụng (số bài/tháng)', { exact: true }).fill('5')
+    await admin.getByLabel('Số bài/ngày', { exact: true }).fill('2')
+    await select(admin, 'Model được phép', 'GPT-4.1')
+    await admin.keyboard.press('Escape')
+  }
   await admin.getByLabel('Độ dài tối đa (từ)', { exact: true }).fill('700')
-  await select(admin, 'Model được phép', 'GPT-4.1')
-  await admin.keyboard.press('Escape')
   if (process.env.CRM_PERSONAL_SCREENSHOTS) await admin.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/admin.png' })
   await admin.getByRole('button', { name: 'Lưu khách hàng' }).click()
   await admin.getByText('Đã thêm khách hàng.', { exact: true }).waitFor()
   await admin.close()
 
   const page = await login('editor', 'settings')
-  await page.getByText('5 / 5 bài còn lại').waitFor()
+  await page.getByText(credits ? '5.000 / 5.000 Credit còn lại' : '5 / 5 bài còn lại').waitFor()
   assert.equal(await page.locator('.crm-sidebar').getByText('Cài đặt').count(), 0)
   await page.locator('.crm-sidebar').getByRole('link', { name: 'Website', exact: true }).click()
   await page.getByRole('button', { name: 'Thêm website' }).click()
@@ -153,13 +163,22 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'used' }), 1)
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'reserved' }), 0)
   await page.reload()
-  await page.getByText('4 / 5 bài còn lại').waitFor()
+  await page.getByText(credits ? '4.975 / 5.000 Credit còn lại' : '4 / 5 bài còn lại').waitFor()
   if (process.env.CRM_PERSONAL_SCREENSHOTS) await page.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/personal.png' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Lên lịch đăng' }).click()
   await select(page, 'Website', 'Góc bếp')
   await modal.getByLabel('Giờ đăng (giờ Việt Nam)', { exact: true }).fill('2035-02-01T00:00:00')
-  await modal.getByText(/02\/2035 · Còn 5 bài/).waitFor()
+  await modal.getByText(credits ? /02\/2035 · Còn 5.000 Credit/ : /02\/2035 · Còn 5 bài/).waitFor()
+  if (credits) {
+    const hint = modal.getByText(/Tạm giữ .+ Credit/).last()
+    await hint.waitFor()
+    const initial = await hint.textContent()
+    await modal.getByLabel('Độ dài (600–700 từ)', { exact: true }).fill('600')
+    assert.notEqual(await hint.textContent(), initial)
+    await modal.getByLabel('Độ dài (600–700 từ)', { exact: true }).fill('700')
+    assert.equal(await hint.textContent(), initial)
+  }
   assert.equal(await modal.getByLabel('Độ dài (600–700 từ)', { exact: true }).inputValue(), '700')
   await modal.getByLabel('Từ khóa', { exact: true }).fill('Món ăn mùa xuân')
   // Returning from the widget rechecks usage. A transient failure must not discard the draft.
@@ -193,7 +212,9 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
   await modal.waitFor({ state: 'hidden' })
   assert.equal(creditAttempts.length, 2)
   assert.equal(creditAttempts[0], creditAttempts[1])
-  await page.getByText('3 / 5 bài còn lại').waitFor()
+  const reservation = await collection(db, 'quota_reservations').findOne({ status: 'reserved' })
+  const expected = (4975 - Number(reservation?.amount)).toLocaleString('vi-VN')
+  await page.getByText(credits ? expected + ' / 5.000 Credit còn lại' : '3 / 5 bài còn lại').waitFor()
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'reserved' }), 1)
   assert.equal(await collection(db, 'quota_reservations').countDocuments({ status: 'released' }), 1)
   assert.deepEqual(errors, [])
@@ -270,14 +291,14 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
       if (req.method() === 'POST') {
         assert.equal(url.pathname, path)
         assert.ok(await runWriterOnce(db, runtime, {
-          async outline() { throw new Error('Fixture') },
+          async outline() { throw new WorkerError('AI_REQUEST', 'Rejected with no usage', false) },
           async generate(input) {
             usedKeys.push(input.key)
-            return { model: input.model, usage: null, responseId: null, article: {
+            return { model: input.model, usage: { input: 800, output: 200 }, responseId: null, article: {
               Title: 'Món ngon', Slug: 'mon-ngon', Content: '<p>Công thức</p>', Desc: 'Bếp', Description: 'Món ngon', Keywords: ['bếp'],
             } }
           },
-          async repair() { throw new Error('Fixture') },
+          async repair() { throw new WorkerError('AI_REQUEST', 'Rejected with no usage', false) },
         }))
       }
       return route.fulfill({ status: response.statusCode, body: response.rawPayload, headers: Object.fromEntries(
@@ -287,10 +308,18 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
     const dialog = editor.getByRole('dialog')
     for (const useKey of [true, false]) {
       await editor.getByRole('button', { name: 'Viết bài AI' }).click()
-      await dialog.getByText(/Tín dụng CRM · Còn 5 bài/).waitFor()
+      await dialog.getByText(credits ? /Còn 5.000 Credit tháng này.+Tạm giữ/ : /Tín dụng CRM · Còn 5 bài/).waitFor()
       const length = dialog.locator('[name="length"]')
       assert.equal(await length.inputValue(), '700')
       assert.equal(await length.getAttribute('max'), '700')
+      if (credits && !useKey) {
+        const hint = dialog.locator('.form-intro small')
+        const longer = await hint.textContent()
+        await length.fill('600')
+        assert.notEqual(await hint.textContent(), longer)
+        await length.fill('700')
+        assert.equal(await hint.textContent(), longer)
+      }
       if (useKey) {
         await dialog.getByRole('checkbox', { name: 'Dùng key riêng' }).check()
         await dialog.getByText(/Key đã lưu trong CRM · test-1/).waitFor()
@@ -299,7 +328,7 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
       }
       await dialog.getByLabel('Từ khóa', { exact: true }).fill(useKey ? 'Bếp gia đình' : 'Nấu ăn')
       await dialog.getByRole('checkbox', { name: /dữ liệu tìm kiếm/ }).uncheck()
-      if (useKey && process.env.CRM_PERSONAL_SCREENSHOTS) await editor.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/editor.png' })
+      if (useKey !== credits && process.env.CRM_PERSONAL_SCREENSHOTS) await editor.screenshot({ path: process.env.CRM_PERSONAL_SCREENSHOTS + '/editor.png' })
       await dialog.getByRole('button', { name: 'Viết ngay' }).click()
       await dialog.getByRole('button', { name: 'Áp dụng' }).click()
       await dialog.waitFor({ state: 'hidden' })
@@ -312,7 +341,7 @@ test('customer CRM: provision, OTP login, own website, widget downloads and writ
     await page.getByRole('button', { name: 'Tắt quyền', exact: true }).click()
     await drawer.getByRole('button', { name: 'Cho widget dùng key CRM' }).waitFor()
     await editor.getByRole('button', { name: 'Viết bài AI' }).click()
-    await dialog.getByText(/Tín dụng CRM · Còn 4 bài/).waitFor()
+    await dialog.getByText(credits ? /Còn 4.975 Credit tháng này/ : /Tín dụng CRM · Còn 4 bài/).waitFor()
     assert.equal(await dialog.getByRole('checkbox', { name: 'Dùng key riêng' }).isVisible(), false)
     await editor.close()
     await page.locator('.ant-drawer-close').click()

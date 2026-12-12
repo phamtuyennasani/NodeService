@@ -5,9 +5,12 @@ import { decodeOwnConnection } from '../own-connection.js'
 import { resolveServiceKey } from '../provider-key.js'
 import { backoff, withLease } from './lease.js'
 import { priceUsage } from './pricing.js'
+import { settleCredits } from '../credit-settlement.js'
+import { authorizeCreditCall } from './credit-guard.js'
+import { seoPasses } from '../credit-budget.js'
 import { monitorProviderSlot, providerHasCapacity, ProviderCapacityPending, reserveProviderRequest } from './provider-limits.js'
 import {
-  cleanArticle, estimateGenerationTokens, generateArticle, generateOutline, normalizeArticleFields, repairArticle, WorkerError,
+  cleanArticle, creditRequestBound, estimateGenerationTokens, generateArticle, generateOutline, normalizeArticleFields, repairArticle, WorkerError,
   outlineTokenLimit, outputTokenLimit,
   type Article, type GenerateInput, type GenerateResult, type GenerationMetadata,
   type OutlineResult, type RepairInput,
@@ -48,6 +51,7 @@ interface Job extends LanguageWriting {
   use_research?: boolean
   exclude_content_ids?: string[]
   key_mode: 'own' | 'service'
+  quota_mode?: 'articles' | 'credits'
   encrypted_key: string | null
   source_article_id: string | null
   retry_of_job_id?: string | null
@@ -141,9 +145,13 @@ async function transition(
 
     if (expired) await abandonAttempts(source, job._id, now)
     if (retryMs !== null) return true
-    await collection(source, 'quota_reservations').updateOne({ job_id: job._id, status: 'reserved' }, {
-      $set: { status: article ? 'used' : 'released' },
-    }, { session })
+    if (job.key_mode === 'service' && job.quota_mode === 'credits') {
+      await settleCredits(source, job.customer_id, job._id, { failed: !article })
+    } else {
+      await collection(source, 'quota_reservations').updateOne({ job_id: job._id, status: 'reserved' }, {
+        $set: { status: article ? 'used' : 'released' },
+      }, { session })
+    }
     if (job.mode === 'scheduled') {
       if (job.publish_at && await collection(source, 'jobs').findOne({
         _id: job._id, publication_canceled_at: { $exists: true },
@@ -294,10 +302,12 @@ async function recordAttempt(
 
 async function callAi<T extends GenerationMetadata>(
   db: Database, config: Config, claim: Claim, stage: 'outline' | 'draft' | 'seo_repair',
-  tokens: number, duration: number | null,
-  call: (signal: AbortSignal, onChunk: () => void, beforeCompatibilityRetry: (signal: AbortSignal) => Promise<void>) => Promise<T>,
+  input: Input, duration: number | null,
+  call: (signal: AbortSignal, onChunk: () => void, beforeCompatibilityRetry: (signal: AbortSignal) => Promise<void>, creditOutputLimit?: number) => Promise<T>,
 ): Promise<T> {
   const { provider, model } = claim.job
+  const tokens = stage === 'seo_repair' ? estimateGenerationTokens(input as RepairInput, 'repair')
+    : estimateGenerationTokens(input, stage === 'outline' ? 'outline' : 'article')
   if (tokens > config.providerLimits[providerKind(provider)].tokensPerMinute) {
     throw new WorkerError('AI_TOKEN_CAPACITY', 'Yêu cầu vượt giới hạn token/phút đã cấu hình cho nhà cung cấp.', false)
   }
@@ -324,15 +334,36 @@ async function callAi<T extends GenerationMetadata>(
       const callSignal = AbortSignal.any([signal, slot.signal])
       callSignal.throwIfAborted()
       const requestedAt = new Date()
-      const pricing = claim.job.key_mode === 'service' ? await collection(db, 'model_prices').findOne({
-        provider, model, effective_at: { $lte: requestedAt },
-      }, { sort: { effective_at: -1 } }) : null
-      await collection(db, 'ai_attempts').insertOne({
-        _id: attemptId, job_id: claim.job._id, provider, model,
-        stage, lease_token: claim.lease, requested_at: requestedAt, finished_at: null,
-        provider_response_id: null, pricing_id: pricing?._id ?? null, pricing_snapshot: pricing?.rates ?? null,
+      const attempt = {
+        _id: attemptId, job_id: claim.job._id, provider, model, stage, lease_token: claim.lease,
+        requested_at: requestedAt, finished_at: null, provider_response_id: null,
         usage: null, cost_usd: null, cost_source: null, status: 'running', error_code: null, error: null,
-      })
+      }
+      let rates: unknown
+      let creditOutputLimit: number | undefined
+      let recheck: (() => Promise<void>) | undefined
+      if (claim.job.key_mode === 'service' && claim.job.quota_mode === 'credits') {
+        const bound = creditRequestBound(input, stage)
+        const draft = stage === 'outline' ? creditRequestBound(input, 'draft') : undefined
+        const approval = await authorizeCreditCall(db, claim.job, claim.lease, attempt, bound, draft)
+        rates = approval.rates
+        creditOutputLimit = approval.output
+        recheck = async () => {
+          try { await authorizeCreditCall(db, claim.job, claim.lease, attempt, bound, draft, approval) }
+          catch (error) {
+            if (failureOf(error).code === 'AI_LEASE_LOST') throw error
+            throw new WorkerError('CREDIT_RETRY_REJECTED', 'Không thể xác nhận ngân sách Credit cho lần gọi lại.', false)
+          }
+        }
+      } else {
+        const pricing = claim.job.key_mode === 'service' ? await collection(db, 'model_prices').findOne({
+          provider, model, effective_at: { $lte: requestedAt },
+        }, { sort: { effective_at: -1, _id: -1 } }) : null
+        rates = pricing?.rates
+        await collection(db, 'ai_attempts').insertOne({
+          ...attempt, pricing_id: pricing?._id ?? null, pricing_snapshot: rates ?? null,
+        })
+      }
       let result: T
       try {
         const remaining = deadline === null ? null : deadline - Date.now()
@@ -341,14 +372,17 @@ async function callAi<T extends GenerationMetadata>(
         result = await bounded(callSignal, remaining, timeout, (boundedSignal, boundedTouch) => call(boundedSignal, () => {
           touch()
           boundedTouch?.()
-        }, retrySignal => reserveProviderRequest(db, config, provider, attemptId, tokens, retrySignal, true)))
+        }, async retrySignal => {
+          await reserveProviderRequest(db, config, provider, attemptId, tokens, retrySignal, true)
+          await recheck?.()
+        }, creditOutputLimit))
       } catch (failure) {
         const error = failureOf(failure)
         retryAfter = claim.job.key_mode === 'service' ? error.retryAfterMs : 0
-        await recordAttempt(db, claim, attemptId, pricing?.rates, error.metadata, error)
+        await recordAttempt(db, claim, attemptId, rates, error.metadata, error)
         throw error
       }
-      await recordAttempt(db, claim, attemptId, pricing?.rates, result, null)
+      await recordAttempt(db, claim, attemptId, rates, result, null)
       return result
     } finally {
       try { await slot.release(retryAfter) } catch { /* The slot expires if MongoDB is unavailable. */ }
@@ -503,9 +537,9 @@ async function writeClaim(db: Database, config: Config, claim: Claim, deps: Writ
       sections: job.outline.sections.map(section => ({ ...section, evidence: previousReview ? section.evidence : [] })),
     } : null
     else try {
-      const planned = await callAi(db, config, claim, 'outline', estimateGenerationTokens(input, 'outline'),
+      const planned = await callAi(db, config, claim, 'outline', input,
         config.outlineTimeoutMs ?? Math.min(300_000, config.aiTimeoutMs),
-        (signal, onChunk, beforeCompatibilityRetry) => (deps.outline ?? generateOutline)({ ...input, signal, onChunk, beforeCompatibilityRetry }))
+        (signal, onChunk, beforeCompatibilityRetry, creditOutputLimit) => (deps.outline ?? generateOutline)({ ...input, signal, onChunk, beforeCompatibilityRetry, creditOutputLimit }))
       input.outline = planned.outline
       observeUsage(planned)
     } catch (failure) {
@@ -542,9 +576,9 @@ async function writeClaim(db: Database, config: Config, claim: Claim, deps: Writ
     if (estimateGenerationTokens(input, 'article') > config.providerLimits[providerKind(job.provider)].tokensPerMinute) input.outline = null
     outlineForDraft = input.outline
     await checkpoint(db, claim, 'draft', { outline: outlineForDraft ?? null })
-    const written = await callAi(db, config, claim, 'draft', estimateGenerationTokens(input, 'article'), null,
-      async (signal, onChunk, beforeCompatibilityRetry) => {
-        const result = await (deps.generate ?? generateArticle)({ ...input, signal, onChunk, beforeCompatibilityRetry })
+    const written = await callAi(db, config, claim, 'draft', input, null,
+      async (signal, onChunk, beforeCompatibilityRetry, creditOutputLimit) => {
+        const result = await (deps.generate ?? generateArticle)({ ...input, signal, onChunk, beforeCompatibilityRetry, creditOutputLimit })
         signal.throwIfAborted()
         draft = await checkLinks(cleanArticle(result.article))
         report = evaluateSeo(draft, { keyword: job.keyword, locale: articleLocale(job), siteUrl: siteDomain, targetWords: job.length })
@@ -558,16 +592,16 @@ async function writeClaim(db: Database, config: Config, claim: Claim, deps: Writ
     repairStatus = job.translation_source ? 'skipped' : 'not_needed'
     // A second pass is useful only after the first patch made measurable progress.
     // Keep this bounded: unchanged, regressing or failed patches never trigger retries.
-    for (let pass = 0; !job.translation_source && pass < 2; pass += 1) {
+    for (let pass = 0; !job.translation_source && pass < seoPasses; pass += 1) {
       const issues = repairable(report)
       if (!issues.length) break
       const repairInput: Omit<RepairInput, 'signal' | 'onChunk'> = { ...input, draft, issues }
       if (repairStatus !== 'applied') repairStatus = 'kept_draft'
       try {
-        const revised = await callAi(db, config, claim, 'seo_repair', estimateGenerationTokens(repairInput, 'repair'),
+        const revised = await callAi(db, config, claim, 'seo_repair', repairInput,
           config.seoRepairTimeoutMs ?? Math.min(90_000, config.aiTimeoutMs),
-          async (signal, onChunk, beforeCompatibilityRetry) => {
-            const result = await (deps.repair ?? repairArticle)({ ...repairInput, signal, onChunk, beforeCompatibilityRetry })
+          async (signal, onChunk, beforeCompatibilityRetry, creditOutputLimit) => {
+            const result = await (deps.repair ?? repairArticle)({ ...repairInput, signal, onChunk, beforeCompatibilityRetry, creditOutputLimit })
             return { ...result, article: await checkLinks(cleanArticle(result.article)) }
           })
         observeUsage(revised)
@@ -580,7 +614,7 @@ async function writeClaim(db: Database, config: Config, claim: Claim, deps: Writ
       } catch (failure) {
         const error = failureOf(failure)
         if (error.code === 'AI_LEASE_LOST') throw error
-        if (error.code === 'AI_TOKEN_CAPACITY' && repairStatus !== 'applied') repairStatus = 'skipped'
+        if ((error.code === 'AI_TOKEN_CAPACITY' || error.code.startsWith('CREDIT_')) && repairStatus !== 'applied') repairStatus = 'skipped'
         break
       }
     }

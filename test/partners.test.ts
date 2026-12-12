@@ -15,6 +15,8 @@ import { partnerConfig, partnerDatabase } from '../src/workspaces.js'
 import { effectiveConfig } from '../src/runtime-settings.js'
 import { runWebhookOnce } from '../src/worker/delivery.js'
 import { runWriterOnce } from '../src/worker/writer.js'
+import { creditHoldAt } from '../src/credit-quote.js'
+import { WorkerError } from '../src/worker/provider.js'
 import { siteProofMessage } from '../src/site-proof.js'
 import { browserProofFixture } from './crm-proof-fixture.js'
 
@@ -55,6 +57,7 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     mail: { host: 'root-smtp.example.test', port: 465, secure: true, from: 'root@example.test', allowInsecureLocal: false },
   }
   config.security.writeRequestsPerMinute = 180
+  config.security.apiRequestsPerMinute = 600 // Many independent accounts share one test client address.
   await migrate(root)
   await assertEncryptionContext(root, config, true)
   app = await buildApp(root, config, false)
@@ -412,6 +415,191 @@ test('partner accounts isolate CRM, public APIs, configuration and worker result
     await ok(personal, 'DELETE', '/personal/connection', undefined, 204)
     assert.equal(await settings(), null)
     await ok(personal, 'DELETE', website, undefined, 204)
+  })
+  await t.test('monthly Credits use priced models, settle actual cost once and isolate article allowances', async () => {
+    const pkg = { key_mode: 'service', monthly_limit: 50000 }
+    const info = { ...pkg, name: 'Credit', email: 'credit@example.test', login: { username: 'credit', password } }
+    assert.equal((await crm(admin, 'POST', '/customers', info)).json().error.code, 'package_incomplete')
+    const account = await ok(admin, 'POST', '/customers', { ...info, quota_mode: 'credits' }, 201)
+    assert.equal(account.credit_value_vnd, 1)
+    assert.deepEqual(account.allowed_models, [])
+    const path = '/customers/' + account.id
+    const writer = await actor((await collection(root, 'users').findOne({ customer_id: account.id }))!._id)
+    const plan = () => ok(writer, 'GET', '/personal/plan')
+    const site = await ok(writer, 'POST', '/websites', { name: 'Credit', domain: 'credits.example.com',
+      webhook_url: 'https://credits.example.com/receive' }, 201)
+    await ok(writer, 'POST', '/websites/' + site.id + '/webhook-secret')
+    const model = 'gpt-4.1'
+    const writing = { website_id: site.id, model, key_mode: 'service', keyword: 'Nội dung', style: 'SEO',
+      tone: 'Chuyên nghiệp', length: 800, use_research: false }
+    assert.equal((await crm(writer, 'POST', '/jobs', writing)).json().error.code, 'credit_price_unavailable')
+    const otherModel = 'other-credit-model'
+    await collection(root, 'ai_models').insertOne({ _id: otherModel, provider: 'openai', enabled: true, display_name: 'Other' })
+    await collection(root, 'model_prices').insertMany([model, otherModel].map(id => ({
+      _id: randomUUID(), model: id, provider: 'openai', effective_at: new Date(0), rates: { total: '1' },
+    })))
+    const initial = await plan()
+    assert.equal(initial.quota_mode, 'credits')
+    assert.deepEqual(initial.models.map((m: any) => m.model).sort(), [model, otherModel])
+    const primary = initial.models.find((item: any) => item.model === model)
+    const hold = creditHoldAt(primary, writing.length)!
+    assert.ok(hold > 600)
+    assert.ok(hold < creditHoldAt(primary, 2500)!)
+    const token = (await ok(writer, 'POST', '/websites/' + site.id + '/token')).token
+    await ok(writer, 'PUT', '/websites/' + site.id + '/signing-key', { public_key: publicKey, expected_fingerprint: null })
+    const catalog = (await publicApi(token, site.id, 'GET', '/v1/models')).json()
+    assert.equal(catalog.quota_mode, 'credits')
+    assert.equal(catalog.credit_value_vnd, 1)
+    assert.equal(catalog.credits.month, pkg.monthly_limit)
+    assert.equal(creditHoldAt(catalog.data.find((item: any) => item.model === model), writing.length), hold)
+    await ok(admin, 'PATCH', path, { monthly_limit: 600 })
+    assert.equal((await crm(writer, 'POST', '/jobs', writing)).json().error.code, 'quota_exhausted')
+    assert.equal((await publicApi(token, site.id, 'POST', '/v1/article-jobs',
+      { model, keyword: 'test', length: 800, tone: 'SEO', style: 'SEO', mode: 'preview' })).statusCode, 429)
+    assert.equal(await collection(root, 'jobs').countDocuments({ customer_id: account.id }), 0)
+    await ok(admin, 'PATCH', path, { monthly_limit: pkg.monthly_limit })
+    for (const expected_quota of [{ mode: 'articles' }, { mode: 'credits', credit_value_vnd: 1, credit_hold: hold + 1 }]) {
+      assert.equal((await crm(writer, 'POST', '/jobs', { ...writing, expected_quota })).json().error.code, 'quota_changed')
+    }
+    const scheduled = { ...writing, scheduled_at: '2099-02-01T00:00:00+07:00', publish: true }
+    const future = await ok(writer, 'POST', '/schedules', scheduled, 202)
+    const futurePlan = () => ok(writer, 'GET', '/personal/plan?at=2099-02-01T00:00:00Z')
+    assert.equal((await futurePlan()).month.reserved, hold)
+    assert.equal((await plan()).month.reserved, 0)
+    await ok(writer, 'DELETE', '/personal/schedules/' + future.job_id, undefined, 204)
+    assert.equal((await futurePlan()).month.remaining, pkg.monthly_limit)
+
+    await ok(admin, 'PATCH', path, { monthly_limit: hold })
+    const concurrent = await Promise.all([crm(writer, 'POST', '/jobs', writing), crm(writer, 'POST', '/jobs', writing)])
+    assert.deepEqual(concurrent.map(r => r.statusCode).sort(), [202, 429])
+    const job = concurrent.find(r => r.statusCode === 202)!.json().job_id
+    assert.equal((await plan()).month.reserved, hold)
+    // Simulated articles run in one burst. Keep provider throttling
+    // independent of the customer's daily and monthly limits being tested.
+    const runtime = { ...config, providerLimits: { ...config.providerLimits,
+      openai: { ...config.providerLimits.openai, tokensPerMinute: 2_000_000 } } }
+    const run = async (missing = false, input = 1000) => runWriterOnce(root, runtime, {
+      async outline() { return { outline: { title: 'Bài Credit', searchIntent: 'Viết bài', audience: 'Bạn đọc',
+        angle: 'Ví dụ', questions: [], sections: [] }, usage: { input: 400, output: 100 }, responseId: null, model } },
+      async generate() { return { usage: missing ? null : { input, output: 500 }, responseId: null, model,
+        article: { Title: 'Bài Credit', Content: '<p>Bài</p>', Slug: 'bai', Desc: 'Bài', Description: 'Bài', Keywords: ['bài'] } } },
+      async repair() { throw new WorkerError('AI_REQUEST', 'No usage for this rejected call', false) },
+    })
+    // Changing the conversion after booking does not reprice work already accepted.
+    await ok(admin, 'PATCH', path, { ...pkg, credit_value_vnd: 2 })
+    assert.ok(await run())
+    const actual = config.usdToVnd * 2000 / 1_000_000
+    const result = await ok(writer, 'GET', '/personal/jobs/' + job)
+    assert.equal(result.status, 'ready')
+    assert.equal(result.credit_amount, actual)
+    assert.equal(result.credit_status, 'used')
+    const after = await plan()
+    assert.equal(after.month.used, actual)
+    assert.equal(after.month.reserved, 0)
+    assert.equal(after.month.remaining, pkg.monthly_limit - actual)
+    const next = await ok(writer, 'POST', '/jobs', { ...writing, model: otherModel }, 202)
+    assert.ok(await run(true))
+    assert.equal((await ok(writer, 'GET', '/personal/jobs/' + next.job_id)).credit_status, 'pending')
+    const usage = await ok(admin, 'GET', path + '/usage')
+    assert.ok(usage.reservations.find((r: any) => r.job_id === next.job_id).pending_cost)
+    const settle = path + '/credits/' + next.job_id + '/settle'
+    assert.equal((await crm(writer, 'POST', settle, { actual_vnd: 0 })).statusCode, 403)
+    assert.equal((await crm(admin, 'DELETE', '/jobs/' + next.job_id)).statusCode, 409)
+    await ok(admin, 'POST', settle, { actual_vnd: 81 }, 204)
+    assert.equal((await crm(admin, 'POST', settle, { actual_vnd: 81 })).statusCode, 409)
+    assert.equal((await plan()).month.used, actual + 40.5)
+    assert.equal((await plan()).month.reserved, 0)
+    await ok(admin, 'PATCH', path, { quota_mode: 'articles', monthly_limit: 5, allowed_models: [model] })
+    const articles = await plan()
+    assert.equal(articles.month.remaining, 5)
+    assert.deepEqual(articles.models.map((m: any) => m.model), [model])
+    assert.equal((await crm(writer, 'POST', '/jobs', { ...writing, model: otherModel })).json().error.code, 'model_not_allowed')
+    await ok(admin, 'PATCH', path, { quota_mode: 'credits', monthly_limit: 50000 })
+    const restored = await plan()
+    assert.deepEqual(restored.allowed_models, [])
+    assert.equal(restored.month.used, actual + 40.5)
+
+    // Model prices can change between accepting a job and running it. Stop
+    // before the first AI call, including an optional outline.
+    const repriced = await ok(writer, 'POST', '/jobs', writing, 202)
+    const priceId = randomUUID()
+    await collection(root, 'model_prices').insertOne({
+      _id: priceId, provider: 'openai', model, effective_at: new Date(), rates: { total: '5' },
+    })
+    let aiCalls = 0
+    assert.ok(await runWriterOnce(root, runtime, {
+      async outline() { aiCalls++; throw new Error('must not call AI') },
+      async generate() { aiCalls++; throw new Error('must not call AI') },
+    }))
+    assert.equal(aiCalls, 0)
+    assert.equal(await collection(root, 'ai_attempts').countDocuments({ job_id: repriced.job_id }), 0)
+    assert.equal((await ok(writer, 'GET', '/personal/jobs/' + repriced.job_id)).credit_status, 'released')
+    await collection(root, 'model_prices').deleteOne({ _id: priceId })
+
+    // Unexpected usage reported outside the authorized bound is quarantined
+    // for reconciliation. It cannot consume a different article's hold.
+    const quote = creditHoldAt(restored.models.find((item: any) => item.model === model), writing.length)!
+    const limit = Math.ceil(restored.month.used + 2 * quote) + 10
+    await ok(admin, 'PATCH', path, { monthly_limit: limit })
+    const over = await ok(writer, 'POST', '/jobs', writing, 202)
+    const waiting = await ok(writer, 'POST', '/jobs', writing, 202)
+    assert.ok(await run(false, 999000))
+    const capped = await ok(admin, 'GET', path + '/usage')
+    assert.equal(capped.month.used, restored.month.used)
+    assert.equal(capped.month.reserved, quote * 2)
+    const excess = capped.reservations.find((r: any) => r.job_id === over.job_id)
+    assert.equal(excess.pending_reason, 'over_budget')
+    assert.equal(Number(excess.reported_vnd), config.usdToVnd)
+    assert.equal(excess.waived_credits, undefined)
+    assert.equal(await collection(root, 'ai_attempts').countDocuments({ job_id: over.job_id, stage: 'seo_repair' }), 0)
+    const dispute = path + '/credits/' + over.job_id + '/settle'
+    assert.equal((await crm(admin, 'POST', dispute, { actual_vnd: config.usdToVnd })).json().error.code, 'credit_settlement_insufficient')
+    assert.ok(await runWriterOnce(root, runtime, {
+      async outline() { throw new WorkerError('AI_REQUEST', 'Terminal rejection', false) },
+      async generate() { throw new WorkerError('AI_REQUEST', 'Terminal rejection', false) },
+    }))
+    const terminal = await ok(writer, 'GET', '/personal/jobs/' + waiting.job_id)
+    assert.equal(terminal.status, 'failed')
+    assert.equal(terminal.credit_status, 'released')
+    assert.equal((await plan()).month.reserved, quote)
+    await ok(admin, 'POST', dispute, { actual_vnd: 120 }, 204)
+    assert.equal((await plan()).month.reserved, 0)
+    assert.equal((await plan()).month.used, restored.month.used + 120)
+
+    // Four calls priced at 375đ each. A customer with only 600 Credit
+    // must be blocked even if the first call alone would fit.
+    const charged = (await plan()).month.used
+    await collection(root, 'model_prices').insertOne({ _id: randomUUID(), provider: 'openai',
+      model: otherModel, effective_at: new Date(), rates: { total: 0, request: '0.015' } })
+    const expensive = { ...writing, model: otherModel }
+    await ok(admin, 'PATCH', path, { monthly_limit: 50000, daily_limit: 600 })
+    const short = await crm(writer, 'POST', '/jobs', expensive)
+    assert.equal(short.statusCode, 429)
+    assert.match(short.json().error.message, /1\.500 Credit/)
+    assert.equal((await crm(writer, 'POST', '/schedules', { ...scheduled, model: otherModel })).statusCode, 429)
+    await ok(admin, 'PATCH', path, { daily_limit: 50000 })
+    const costly = await ok(writer, 'POST', '/jobs', expensive, 202)
+    assert.equal((await plan()).month.reserved, 1500)
+    let calls = 0
+    const billableFailure = async () => {
+      calls++
+      throw new WorkerError('AI_ARTICLE', 'Billed incomplete output', true, 0, {
+        responseId: null, model: otherModel, usage: { input: 100, output: 50 },
+      })
+    }
+    for (let i = 0; i < 3; i++) {
+      await collection(root, 'jobs').updateOne({ _id: costly.job_id }, { $set: { available_at: new Date(0) } })
+      assert.ok(await runWriterOnce(root, runtime, { outline: billableFailure, generate: billableFailure }))
+      if (i < 2) assert.equal((await plan()).month.reserved, 1500)
+    }
+    assert.equal(calls, 4, 'neither the fifth call nor a new budget is allowed after a retry')
+    const exhausted = await collection(root, 'jobs').findOne({ _id: costly.job_id })
+    assert.equal(exhausted?.status, 'failed')
+    assert.equal(exhausted?.error_code, 'CREDIT_BUDGET_EXCEEDED')
+    assert.equal((await plan()).month.reserved, 0)
+    assert.equal((await plan()).month.used, charged + 1500)
+    const attempts = await collection(root, 'ai_attempts').find({ job_id: costly.job_id }).toArray()
+    assert.ok(attempts.every(a => a.credit_ceiling_usd === '0.015000000000' && a.credit_output_limit > 0))
   })
   await t.test('a retired model cannot block locking an existing personal login or allow new grants', async () => {
     const pkg = { key_mode: 'service', allowed_models: ['gpt-4.1'], monthly_limit: 5 }

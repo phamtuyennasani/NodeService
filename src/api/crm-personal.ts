@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { Config } from '../config.js'
 import { collection, transaction, type Database } from '../db.js'
+import { settleCredits } from '../credit-settlement.js'
 import { widgetKeySettings } from '../widget-access.js'
 import { publishJobEvent } from '../job-events.js'
 import { encodeOwnConnection, ownApiKeySchema, ownBaseUrlSchema, ownModelSchema } from '../own-connection.js'
@@ -19,7 +20,7 @@ const jobQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(12),
 }).strict()
 const jobFields = {
-  _id: 1, site_id: 1, status: 1, mode: 1, key_mode: 1, keyword: 1, model: 1,
+  _id: 1, site_id: 1, status: 1, mode: 1, key_mode: 1, quota_mode: 1, keyword: 1, model: 1,
   created_at: 1, scheduled_at: 1, publish_at: 1, publication_canceled_at: 1, writing_stage: 1,
 }
 
@@ -32,12 +33,16 @@ function owner(request: FastifyRequest) {
 // Only include the customer's writing data. Never serialize a raw job, AI
 // attempt, pricing record, encrypted connection or webhook credentials.
 async function personalRows(db: Database, customerId: string, rows: Record<string, any>[]) {
-  const [sites, deliveries] = await Promise.all([
+  const creditJobs = rows.filter(row => row.quota_mode === 'credits').map(row => row._id)
+  const [charges, sites, deliveries] = await Promise.all([
+    creditJobs.length ? collection(db, 'quota_reservations').find({ customer_id: customerId, job_id: { $in: creditJobs } },
+      { projection: { job_id: 1, amount: 1, pending_cost: 1, status: 1 } }).toArray() : [],
     collection(db, 'sites').find({ customer_id: customerId, _id: { $in: rows.map(row => row.site_id) } },
       { projection: { name: 1 } }).toArray(),
     collection(db, 'webhook_deliveries').find({ job_id: { $in: rows.map(row => row._id) }, event: 'article.ready' },
       { projection: { job_id: 1, site_id: 1, status: 1, id_post: 1, attempt_count: 1 } }).toArray(),
   ])
+  const costs = new Map(charges.map(row => [row.job_id, row] as const))
   const names = new Map(sites.map(site => [site._id, site.name]))
   const sent = new Map(deliveries.map(item => [item.job_id, item]))
   // Manual resend resets attempt_count, but never erases the delivery history.
@@ -47,9 +52,11 @@ async function personalRows(db: Database, customerId: string, rows: Record<strin
     : [])
   return rows.map(row => {
     const delivery = sent.get(row._id)
+    const cost = costs.get(row._id)
     const awaitingSend = row.status === 'ready' && delivery?.status === 'pending' && delivery.attempt_count === 0 && !attempted.has(delivery._id)
     const preparing = Boolean(row.publish_at) && (['queued', 'writing'].includes(row.status) || awaitingSend)
     return {
+      ...(cost ? { quota_mode: 'credits', credit_amount: cost.amount, credit_status: cost.pending_cost ? 'pending' : cost.status } : {}),
       id: row._id, keyword: row.keyword, model: row.model, website_name: names.get(row.site_id),
       website_id: row.site_id, status: row.status, writing_stage: row.writing_stage,
       mode: row.mode, key_mode: row.key_mode, created_at: row.created_at,
@@ -66,7 +73,7 @@ export function registerPersonal(app: FastifyInstance, db: Database, config: Con
     const { at } = z.object({ at: timestampSchema.optional() }).strict().parse(request.query)
     const when = at ? new Date(at) : new Date()
     const customer = await collection(db, 'customers').findOne({ _id: customerId }, { projection: {
-      key_mode: 1, allowed_models: 1, starts_at: 1, ends_at: 1, daily_limit: 1, monthly_limit: 1, max_length: 1,
+      key_mode: 1, quota_mode: 1, credit_value_vnd: 1, allowed_models: 1, starts_at: 1, ends_at: 1, daily_limit: 1, monthly_limit: 1, max_length: 1,
       'personal_ai.id': 1, 'personal_ai.base_url': 1, 'personal_ai.model': 1,
     } })
     if (!customer) throw notFound()
@@ -78,7 +85,7 @@ export function registerPersonal(app: FastifyInstance, db: Database, config: Con
     const connection = customer.personal_ai
     return {
       ...quota, at: when,
-      models: models.map(item => ({ model: item.model, display_name: item.display_name, provider: item.provider_display_name ?? item.provider })),
+      models: models.map(item => ({ model: item.model, display_name: item.display_name, credit_hold: item.credit_hold, credit_holds: item.credit_holds, provider: item.provider_display_name ?? item.provider })),
       connection: connection ? { id: connection.id, base_url: connection.base_url, model: connection.model } : null,
     }
   })
@@ -166,6 +173,10 @@ export function registerPersonal(app: FastifyInstance, db: Database, config: Con
           $set: { status: 'canceled', encrypted_key: null, updated_at: now }, $inc: { version: 1 },
         }, options)
         if (!canceled.matchedCount) throw changed()
+        if (job.quota_mode === 'credits') {
+          await settleCredits(source, customerId, id, { failed: true })
+          return
+        }
         await collection(source, 'quota_reservations').updateOne({
           customer_id: customerId, job_id: id, status: 'reserved',
         }, { $set: { status: 'released' } }, options)

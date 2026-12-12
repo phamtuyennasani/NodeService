@@ -42,7 +42,7 @@ export function priceUsage(provider: Provider, rawRates: unknown, usage: Usage |
     return { amount: null, source: 'pending' }
   }
   const rates = parsed.data
-  if (rates.total != null) {
+  if (rates.total != null && !(provider === 'xai' && rates.input != null && rates.output != null)) {
     const totalTokens = (usage.input ?? 0) + (usage.cachedInput ?? 0) + (usage.cacheWrite5m ?? 0) + (usage.cacheWrite1h ?? 0) + (usage.output ?? 0)
     if (totalTokens <= 0) return { amount: null, source: 'pending' }
     return { amount: new Decimal(rates.total).times(totalTokens).div(1_000_000).plus(rates.request ?? 0).toFixed(12), source: 'estimated' }
@@ -111,7 +111,21 @@ export async function syncXaiPrices(db: Database, key: string, fetcher: typeof f
   }
   const models = new Map<string, PricingRates>()
   for (const model of listing.models) {
-    const rates = { total: new Decimal(convertRate(model.prompt_text_token_price) ?? 0).plus(convertRate(model.completion_text_token_price) ?? 0).div(2).toNumber() }
+    // Preserve the display average, but retain both rates and the long-context
+    // tier for preauthorization and fallback billing when ticks are absent.
+    const input = convertRate(model.prompt_text_token_price) ?? 0
+    const output = convertRate(model.completion_text_token_price) ?? 0
+    const rates: PricingRates = {
+      total: new Decimal(input).plus(output).div(2).toNumber(),
+      input, output, cachedInput: convertRate(model.cached_prompt_text_token_price) ?? input,
+      ...(model.long_context_threshold ? { longContext: {
+        threshold: model.long_context_threshold,
+        input: convertLongRate(model.prompt_text_token_price_long_context) ?? input,
+        output: convertLongRate(model.completion_text_token_price_long_context) ?? output,
+        cachedInput: convertLongRate(model.cached_prompt_text_token_price_long_context)
+          ?? convertLongRate(model.prompt_text_token_price_long_context) ?? input,
+      } } : {}),
+    }
     for (const modelId of [model.id, ...(model.aliases ?? [])]) models.set(modelId, rates)
   }
 

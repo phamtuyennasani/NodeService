@@ -629,11 +629,37 @@ test('widget uses CRM key mode on every open and hides personal models and incom
     assert.equal(posts[1].model, 'service-model');
     await dialog.getByRole('button', { name: 'Áp dụng' }).click();
 
+    catalog = { key_mode: 'service', quota_mode: 'credits', credit_value_vnd: 1,
+      credits: { active: true, today: 700, month: 5000 },
+      data: [{ model: 'expensive', display_name: 'A', credit_hold: 900 },
+        { model: 'standard', display_name: 'B', credit_hold: 600,
+          credit_holds: [{ through: 800, amount: 600 }, { through: 2500, amount: 1500 }] }] };
+    await launch.click();
+    await dialog.getByText(/Tạm giữ 600 Credit/).waitFor();
+    assert.equal(await menu.inputValue(), 'standard');
+    await dialog.locator('[name=length]').fill('1500');
+    await dialog.getByText(/Tạm giữ 1\.500 Credit/).waitFor();
+    assert.equal(await write.isDisabled(), true);
+    await dialog.locator('[name=length]').fill('800');
+    assert.equal(await write.isEnabled(), true);
+    const creditModel = dialog.getByRole('combobox', { name: 'Model', exact: true });
+    await creditModel.fill('900');
+    await dialog.getByRole('option', { name: 'A · Giữ 900 Credit' }).click();
+    assert.equal(await write.isDisabled(), true);
+    await creditModel.fill('600');
+    await dialog.getByRole('option', { name: 'B · Giữ 600 Credit' }).click();
+    await dialog.getByLabel('Từ khóa', { exact: true }).fill('bài qua Laravel');
+    await write.click();
+    await dialog.getByRole('heading', { name: 'Bài thử', exact: true }).waitFor();
+    assert.equal(posts[2].key_mode, 'service');
+    assert.deepEqual(posts[2].expected_quota, { mode: 'credits', credit_value_vnd: 1, credit_hold: 600 });
+    await dialog.getByRole('button', { name: 'Áp dụng' }).click();
+
     fail = true;
     await launch.click();
     await dialog.getByText('Không tải được cấu hình website. Đóng rồi mở lại để thử.').waitFor();
     assert.equal(await write.isDisabled(), true);
-    assert.equal(posts.length, 2);
+    assert.equal(posts.length, 3);
   } finally {
     release?.();
     await browser.close();

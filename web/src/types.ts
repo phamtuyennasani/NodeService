@@ -1,3 +1,4 @@
+import type { CreditQuote } from '../../src/credit-quote.js';
 import type { SeoReport } from '../../src/worker/seo.js';
 import type { ArticleOutline } from '../../src/worker/provider.js';
 
@@ -84,7 +85,12 @@ export interface CatalogProvider {
   models: CatalogModel[];
 }
 
-export interface Customer {
+interface PlanTerms {
+  quota_mode?: 'articles' | 'credits';
+  credit_value_vnd?: number | null;
+}
+
+export interface Customer extends PlanTerms {
   login?: { username: string; enabled: boolean };
   id: string;
   name: string;
@@ -102,7 +108,7 @@ export interface Customer {
   article_count: number;
 }
 
-export interface Website {
+export interface Website extends PlanTerms {
   id: string;
   name: string;
   customer_id: string;
@@ -132,12 +138,20 @@ export interface UsagePeriod {
   resets_at: string;
 }
 
-export interface Usage {
+export interface Usage extends PlanTerms {
   day: UsagePeriod | null;
   month: UsagePeriod | null;
   reservations?: {
     job_id: string;
     quota_day: string;
+    quota_mode?: 'articles' | 'credits';
+    amount: number;
+    pending_cost?: boolean;
+    pending_reason?: 'missing_usage' | 'over_budget';
+    reported_vnd?: string;
+    waived_credits?: number;
+    actual_vnd?: string;
+    credit_value_vnd?: number;
     status: 'used' | 'reserved';
     keyword: string;
     scheduled_at: string | null;
@@ -150,11 +164,13 @@ export interface PersonalPlan extends Usage {
   at: string;
   active: boolean;
   max_length: number | null;
-  models: { model: string; display_name: string; provider: string }[];
+  models: (CreditQuote & { model: string; display_name: string; provider: string })[];
   connection: { id: string; model: string; base_url: string } | null;
 }
 
-export interface PersonalJob {
+export interface PersonalJob extends PlanTerms {
+  credit_amount?: number;
+  credit_status?: 'pending' | 'used' | 'reserved' | 'released';
   id: string;
   website_id: string;
   website_name: string;

@@ -10,7 +10,8 @@ import { decodeOwnConnection, encodeOwnConnection, ownApiKeySchema, ownBaseUrlSc
 import { serviceKeyState } from '../provider-key.js'
 import { listModelsForCustomer, modelIdSchema, providerIdSchema, requireAvailableModel } from './catalog.js'
 import { ApiError, articleLengthSchema, idSchema, notFound, periodSchema, timestampSchema } from './errors.js'
-import { assertPackage, reserveQuota, usage, type Package } from './quota.js'
+import { creditHolds } from './credits.js'
+import { assertPackage, packageOf, reserveQuota, usage, widgetQuota, type Package } from './quota.js'
 import { normalizeArticleFields } from '../worker/provider.js'
 import { publishJobEvent } from '../job-events.js'
 import { registerSiteContent } from './site-content.js'
@@ -35,7 +36,7 @@ export interface Site extends SiteSecurity {
   /** Server-only options from the authenticated personal CRM session. */
   personal?: { owner: string, savedConnection?: string, publish: boolean }
 }
-interface JobDoc { keyword_brief?: KeywordBrief, publish_at?: Date }
+interface JobDoc { quota_mode?: 'articles' | 'credits', keyword_brief?: KeywordBrief, publish_at?: Date }
 interface CustomerDoc extends Package {
   login?: { enabled: boolean }
   personal_ai?: { id: string, model: string, encrypted_key: string }
@@ -43,6 +44,10 @@ interface CustomerDoc extends Package {
 interface JobDoc extends LanguageWriting, ArticleIdentity { _id: string; site_id: string; customer_id: string; client_request_id: string; request_hash: string; mode: 'scheduled' | 'preview' | 'rewrite'; widget_origin?: string; source_article_id: string | null; retry_of_job_id: string | null; version: number; provider: Provider; model: string; keyword: string; tone: string; style: string; length: number; instructions: string | null; use_research?: boolean; exclude_content_ids?: string[]; key_mode: 'own' | 'service'; encrypted_key: string | null; status: string; writing_stage?: WritingStage | null; scheduled_at: Date | null; available_at: Date; attempt_count: number; lease_token: string | null; lease_expires_at: Date | null; started_at: Date | null; completed_at: Date | null; result: unknown[] | null; seo_report?: SeoReport | null; seo_repair_status?: 'not_needed' | 'applied' | 'kept_draft' | 'skipped' | null; error_code: string | null; error_message: string | null; created_at: Date; updated_at: Date }
 
 export const writingFields = z.object({
+  expected_quota: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('articles') }).strict(),
+    z.object({ mode: z.literal('credits'), credit_value_vnd: z.number().int().positive(), credit_hold: z.number().int().positive() }).strict(),
+  ]).optional(),
   model: ownModelSchema, keyword: z.string().trim().min(1).max(500), tone: z.string().trim().min(1).max(240), style: z.string().trim().min(1).max(500),
   length: articleLengthSchema, instructions: z.string().trim().max(4000).optional(),
   provider: providerIdSchema.optional(), base_url: ownBaseUrlSchema.optional(), api_key: ownApiKeySchema.optional(),
@@ -53,7 +58,7 @@ export const writingFields = z.object({
 })
 const createFields = writingFields.extend({ mode: z.enum(['scheduled', 'preview']).optional(), scheduled_at: timestampSchema.optional() }).strict()
 // Zod defaults still run under partial(); a schedule edit must preserve opt-out.
-const patchFields = writingFields.omit({ use_research: true, article_ref: true, translation_of_job_id: true }).partial().extend({ use_research: z.boolean().optional(), scheduled_at: timestampSchema.optional() }).strict().refine(body => Object.keys(body).length > 0, 'Cần ít nhất một trường thay đổi.')
+const patchFields = writingFields.omit({ expected_quota: true, use_research: true, article_ref: true, translation_of_job_id: true }).partial().extend({ use_research: z.boolean().optional(), scheduled_at: timestampSchema.optional() }).strict().refine(body => Object.keys(body).length > 0, 'Cần ít nhất một trường thay đổi.')
 const rewriteFields = writingFields.pick({ instructions: true, provider: true, base_url: true, api_key: true, keyAI: true, key_mode: true, exclude_content_ids: true }).strict()
 const jobParams = z.object({ job_id: idSchema })
 export type Writing = z.infer<typeof writingFields>
@@ -68,7 +73,6 @@ const asSite = (row: Record<string, unknown> | null): Site | null => row ? ({
   proof_required: row.proof_required as boolean | undefined,
   signing_public_key: row.signing_public_key as string | null | undefined,
 }) : null
-const asPackage = (row: CustomerDoc): Package => ({ id: row._id, key_mode: row.key_mode, daily_limit: row.daily_limit, monthly_limit: row.monthly_limit, starts_at: row.starts_at, ends_at: row.ends_at, allowed_models: row.allowed_models ?? [], max_length: row.max_length })
 
 export async function authenticateSite(db: Database, request: FastifyRequest) {
   const auth = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{16,256})$/i)
@@ -174,7 +178,7 @@ export async function createJob(db: Database, config: Config, site: Site, client
     const session = sessionOf(client)
     const currentSite = await lockedSite(client, site)
     const owner = await lockedCustomer(client, site.customer_id)
-    const customer = asPackage(owner)
+    const customer = packageOf(owner)
     const pkg = writingPackage(customer, writing.key_mode)
     const existing = await collection<JobDoc>(client, 'jobs').findOne({ site_id: site.id, customer_id: customer.id, client_request_id: clientId }, { session })
     if (existing) {
@@ -224,7 +228,16 @@ export async function createJob(db: Database, config: Config, site: Site, client
     const keywordBrief = keywordSelection ? await loadKeywordBrief(client, site.id, customer.id, keywordSelection,
       writing.keyword, writing.locale ?? writing.languages?.source ?? 'vi') : undefined
     const identity = await resolveArticleIdentity(client, site, jobId, writing, sourceId, retryOfJobId)
+    const credit = pkg.key_mode === 'service' && pkg.quota_mode === 'credits'
+    const hold = credit ? (await creditHolds(client, config, pkg, [{ provider, model: writing.model }], writing.length)).get(writing.model) : undefined
+    // The client can ask us to reject a changed quote, never set the charge.
+    const expected = writing.expected_quota
+    if (expected && (pkg.key_mode !== 'service' || expected.mode !== pkg.quota_mode ||
+        (expected.mode === 'credits' && (expected.credit_value_vnd !== hold?.credit_value_vnd || expected.credit_hold !== hold?.amount)))) {
+      throw new ApiError(409, 'quota_changed', 'Gói viết bài hoặc mức tạm giữ đã thay đổi. Mở lại biểu mẫu để xác nhận.')
+    }
     const job: JobDoc = {
+      ...(credit ? { quota_mode: 'credits' } : {}),
       _id: jobId, ...identity, site_id: site.id, customer_id: customer.id, client_request_id: clientId, request_hash: fingerprint, mode, source_article_id: sourceId ?? null, retry_of_job_id: retryOfJobId ?? null,
       ...(site.widget_origin ? { widget_origin: site.widget_origin } : {}),
       version: 1, provider, model: writing.model, keyword: writing.keyword, tone: writing.tone, style: writing.style, length: writing.length, instructions: writing.instructions ?? null, use_research: writing.use_research,
@@ -236,7 +249,7 @@ export async function createJob(db: Database, config: Config, site: Site, client
       ...(personal?.publish && scheduledAt ? { publish_at: scheduledAt } : {}),
       attempt_count: 0, lease_token: null, lease_expires_at: null, started_at: null, completed_at: null, result: null, error_code: null, error_message: null, created_at: now, updated_at: now,
     }
-    await reserveQuota(client, pkg, job._id, quotaTime)
+    await reserveQuota(client, pkg, job._id, quotaTime, undefined, hold)
     await collection(client, 'jobs').insertOne(job, { session })
     return { result: summary(job), created: true, job }
   })
@@ -274,7 +287,7 @@ async function siteCatalog(db: Database, config: Config, request: FastifyRequest
   const site = await authenticateSite(db, request)
   const customerDoc = await collection<CustomerDoc>(db, 'customers').findOne({ _id: site.customer_id })
   if (!customerDoc) throw notFound()
-  const customer = asPackage(customerDoc)
+  const customer = packageOf(customerDoc)
   return { site, customer, models: await listModelsForCustomer(db, config, customer) }
 }
 
@@ -341,21 +354,21 @@ function registerDirectWidget(app: FastifyInstance, db: Database, config: Config
   app.get('/v1/widget/:site_id/models', readOptions, async request => {
     const { site, expiry } = grantFor(request)
     const row = await collection<CustomerDoc>(db, 'customers').findOne({ _id: site.customer_id }, {
-      projection: { key_mode: 1, allowed_models: 1, daily_limit: 1, monthly_limit: 1, starts_at: 1, ends_at: 1,
+      projection: { key_mode: 1, quota_mode: 1, credit_value_vnd: 1, allowed_models: 1, daily_limit: 1, monthly_limit: 1, starts_at: 1, ends_at: 1,
         max_length: 1, 'login.enabled': 1, 'personal_ai.id': 1, 'personal_ai.model': 1 },
     })
     if (!row) throw notFound()
-    const customer = asPackage(row)
+    const customer = packageOf(row)
     const key = site.signing_public_key && widgetKeyOption(site.widget_key, row)
     const [data, quota] = await Promise.all([
       row.login && customer.key_mode === 'own' ? [] : listModelsForCustomer(db, config, customer),
-      row.login && customer.key_mode === 'service' ? usage(db, customer, new Date()) : null,
+      widgetQuota(db, customer, Boolean(row.login)),
     ])
     return {
       key_mode: customer.key_mode, data, grant_expires_at: expiry,
+      ...quota,
       ...(siteProofRequired(site) ? { proof_required: true } : {}),
       ...(key ? { widget_key: key } : {}),
-      ...(quota ? { credits: { active: quota.active, today: quota.day?.remaining, month: quota.month?.remaining, max_length: quota.max_length } } : {}),
     }
   })
   const widgetWriting = writingFields.extend({ widget_key: z.uuid().optional() }).strict()
@@ -408,7 +421,7 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
 
   app.get('/v1/models', async (request, reply) => {
     const { customer, models } = await siteCatalog(db, config, request)
-    return reply.header('Cache-Control', 'no-store').send({ key_mode: customer.key_mode, data: models })
+    return reply.header('Cache-Control', 'no-store').send({ key_mode: customer.key_mode, data: models, ...await widgetQuota(db, customer) })
   })
   app.get('/v1/usage', async request => {
     const { customer, models } = await siteCatalog(db, config, request)
@@ -480,7 +493,7 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
     const updated = await transaction(db, async client => {
       await lockedSite(client, site)
       await admitSiteProof(client, site)
-      const customer = asPackage(await lockedCustomer(client, site.customer_id))
+      const customer = packageOf(await lockedCustomer(client, site.customer_id))
       const session = sessionOf(client)
       const version = Number(match)
       const job = await readSchedule(client, site, job_id)
@@ -505,6 +518,9 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
       try { validateWritingLanguage(writing) }
       catch (error) { throw new ApiError(400, 'invalid_language_config', (error as Error).message) }
       if (job.original_locale && writing.languages && writing.languages.source !== job.original_locale) throw new ApiError(409, 'article_language_conflict', 'Không thể đổi ngôn ngữ gốc của nhóm bài đã tạo.')
+      if (job.key_mode === 'service' && (customer.key_mode !== 'service' || (customer.quota_mode ?? 'articles') !== (job.quota_mode ?? 'articles'))) {
+        throw new ApiError(409, 'quota_mode_changed', 'Gói viết bài đã thay đổi. Hãy tạo lịch mới để dùng gói hiện tại.')
+      }
       const pkg = { ...customer, key_mode: job.key_mode }
       assertPackage(pkg, when, writing.model, writing.length)
       const reuseConnection = job.key_mode === 'own' && writing.model === job.model
@@ -531,7 +547,8 @@ export function registerPublic(app: FastifyInstance, db: Database, config: Confi
 
       const reservation = await collection<{ quota_day: string, quota_month: string }>(client, 'quota_reservations')
         .findOne({ job_id, status: 'reserved' }, { session })
-      await reserveQuota(client, pkg, job_id, when, reservation ?? undefined)
+      const hold = job.quota_mode === 'credits' ? (await creditHolds(client, config, pkg, [{ provider, model: writing.model }], writing.length)).get(writing.model) : undefined
+      await reserveQuota(client, pkg, job_id, when, reservation ?? undefined, hold)
       return { ...languageSummary(next), job_id, status: job.status, version: next.version, scheduled_at: when, model: next.model, keyword: next.keyword, tone: next.tone, style: next.style, length: next.length, instructions: next.instructions, use_research: next.use_research, exclude_content_ids: next.exclude_content_ids }
     })
     publishJobEvent(db, { type: 'job.updated', job_id: updated.job_id, status: updated.status, writing_stage: null, scheduled_at: updated.scheduled_at?.toISOString?.() ?? updated.scheduled_at, updated_at: new Date().toISOString() })

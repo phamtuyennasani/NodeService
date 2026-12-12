@@ -3,6 +3,7 @@ import type { Dayjs } from 'dayjs';
 import { Alert, App, Button, Descriptions, Drawer, Form, Grid, Input, Modal, Popconfirm, Radio, Select, Skeleton, Space, Table } from 'antd';
 import { CalendarOutlined, EditOutlined, KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { ApiError, mutate, request, useCatalog, useResource, withQuery } from './api';
+import { creditHoldAt } from '../../src/credit-quote.js';
 import { browserBodyHash } from './browser-proof';
 import { CursorPagination, datetime, displayVietnamTime, EmptyState, go, number, PageHeading, Panel, ResourceError, Status, submitVietnamTime, writingStageLabel } from './shared';
 import { sanitizeArticleHtml } from './article-html';
@@ -55,12 +56,25 @@ function Connection({ plan, reload }: { plan: PersonalPlan; reload: () => void }
   </>;
 }
 
-function creditProblem(plan: PersonalPlan) {
+function creditProblem(plan: PersonalPlan, hold?: number) {
+  const credits = plan.quota_mode === 'credits';
   if (!plan.active) return 'Thời điểm này nằm ngoài thời hạn gói.';
-  if (!plan.month?.remaining) return 'Đã hết tín dụng tháng này.';
-  if (!plan.day?.remaining) return 'Đã hết lượt viết trong ngày này.';
+  if (!plan.month?.remaining) return credits ? 'Đã hết Credit tháng này.' : 'Đã hết tín dụng tháng này.';
+  if (!plan.day?.remaining) return credits ? 'Đã hết Credit trong ngày này.' : 'Đã hết lượt viết trong ngày này.';
   if (plan.max_length != null && plan.max_length < 600) return 'Gói chưa cho phép viết tối thiểu 600 từ. Hãy liên hệ quản trị viên.';
-  if (!plan.models.length) return 'Chưa có model dịch vụ khả dụng. Hãy liên hệ quản trị viên.';
+  if (!plan.models.length) return credits ? 'Chưa có model khả dụng có bảng giá. Hãy liên hệ quản trị viên.' : 'Chưa có model dịch vụ khả dụng. Hãy liên hệ quản trị viên.';
+  if (credits && hold && hold > Math.min(plan.month.remaining, plan.day.remaining)) {
+    return `Không đủ Credit để tạm giữ ${number.format(hold)} Credit. Hãy chọn model khác.`;
+  }
+}
+
+function jobSource(job: PersonalJob) {
+  if (job.key_mode === 'own') return 'API key riêng';
+  if (job.quota_mode !== 'credits') return 'Tín dụng';
+  if (job.credit_status === 'released') return 'Đã hoàn Credit';
+  const amount = `${number.format(job.credit_amount ?? 0)} Credit`;
+  if (job.credit_status === 'pending') return `${amount} chờ đối soát`;
+  return job.credit_status === 'reserved' ? `Tạm giữ ${amount}` : amount;
 }
 
 type Funding = 'service' | 'saved' | 'once';
@@ -88,14 +102,20 @@ function Compose({ plan, schedule, website, close, created }: {
   const at = date?.isValid() ? submitVietnamTime(date) : undefined;
   const later = useResource<PersonalPlan>(funding === 'service' ? withQuery('/personal/plan', { at }) : null);
   const current = later.data ?? plan;
-  const problem = funding === 'service' ? creditProblem(current) : undefined;
+  const credits = current.quota_mode === 'credits';
+  const model = Form.useWatch('model', form);
+  const words = Form.useWatch('length', form);
+  const hold = creditHoldAt(current.models.find(item => item.model === model), words);
+  const problem = funding === 'service' ? creditProblem(current, hold) : undefined;
   const choices = [
-    ...(credit ? [{ value: 'service', label: 'Tín dụng' }] : []),
+    ...(credit ? [{ value: 'service', label: credits ? 'Credit' : 'Tín dụng' }] : []),
     ...(saved ? [{ value: 'saved', label: 'Key đã lưu' }] : []),
     { value: 'once', label: 'Nhập key riêng' },
   ];
   function defaultModel(source: Funding) {
-    return source === 'service' ? plan.models[0]?.model : source === 'saved' ? saved?.model : undefined;
+    if (source !== 'service') return source === 'saved' ? saved?.model : undefined;
+    const available = Math.min(current.day?.remaining ?? 0, current.month?.remaining ?? 0);
+    return (current.models.find(item => (creditHoldAt(item, words) ?? 0) <= available) ?? current.models[0])?.model;
   }
   async function submit(values: Draft) {
     if (saving || missingWebhook || problem || later.loading || later.error) return;
@@ -105,6 +125,9 @@ function Compose({ plan, schedule, website, close, created }: {
       const { scheduled_at, base_url, keyAI, ...fields } = values;
       const body = JSON.stringify({
         ...fields, key_mode: funding === 'service' ? 'service' : 'own',
+        ...(funding === 'service' ? { expected_quota: credits
+          ? { mode: 'credits', credit_value_vnd: current.credit_value_vnd, credit_hold: creditHoldAt(current.models.find(item => item.model === values.model), values.length) }
+          : { mode: 'articles' } } : {}),
         ...(schedule && scheduled_at ? { scheduled_at: submitVietnamTime(scheduled_at), publish: true } : {}),
         ...(funding === 'saved' ? { saved_connection: saved!.id } : {}),
         ...(funding === 'once' ? { base_url, keyAI } : {}),
@@ -161,15 +184,16 @@ function Compose({ plan, schedule, website, close, created }: {
       </Form.Item>
       {funding === 'service' && <>
         <ResourceError error={later.error} onRetry={later.reload} />
-        {later.loading ? <p role="status">Đang kiểm tra tín dụng…</p> : problem ?
+        {later.loading ? <p role="status">Đang kiểm tra hạn mức…</p> : problem ?
           <Alert type="warning" title={problem} description="Bạn có thể dùng API key riêng." showIcon /> :
-          <p className="personal-hint">{displayVietnamTime(current.at).format('MM/YYYY')} · Còn {current.month?.remaining} bài trong tháng, {current.day?.remaining} lượt trong ngày.
+          <p className="personal-hint">{displayVietnamTime(current.at).format('MM/YYYY')} · Còn {number.format(current.month?.remaining ?? 0)} {credits ? 'Credit' : 'bài'} trong tháng, {number.format(current.day?.remaining ?? 0)} {credits ? 'Credit' : 'lượt'} trong ngày.
+            {credits && hold != null && <><br /><strong>Tạm giữ {number.format(hold)} Credit.</strong> 1 Credit = {number.format(current.credit_value_vnd ?? 1)}đ. Chỉ trừ chi phí AI phát sinh, kể cả lượt thử lại hoặc bài lỗi có tính phí. Phần dư được hoàn lại.</>}
             {current.max_length && ` Tối đa ${current.max_length} từ/bài.`}</p>}
       </>}
-      {funding === 'saved' && <p className="muted personal-hint">{saved?.base_url} · Không trừ tín dụng.</p>}
-      {funding === 'once' && <><p className="muted personal-hint">Kết nối OpenAI Compatible cho riêng bài này. Không trừ tín dụng.</p><OwnKeyFields /></>}
+      {funding === 'saved' && <p className="muted personal-hint">{saved?.base_url} · Không trừ {credits ? 'Credit' : 'tín dụng'}.</p>}
+      {funding === 'once' && <><p className="muted personal-hint">Kết nối OpenAI Compatible cho riêng bài này. Không trừ {credits ? 'Credit' : 'tín dụng'}.</p><OwnKeyFields /></>}
       <Form.Item name="model" label="Model AI" rules={modelRules}>
-        {funding === 'service' ? <Select options={current.models.map(item => ({ value: item.model, label: `${item.display_name} · ${item.provider}` }))} />
+        {funding === 'service' ? <Select options={current.models.map(item => ({ value: item.model, label: `${item.display_name} · ${item.provider}${item.credit_hold ? ` · Giữ ${number.format(creditHoldAt(item, words)!)} Credit` : ""}` }))} />
           : <Input maxLength={160} placeholder="Mã model của nhà cung cấp" />}
       </Form.Item>
       <WritingFields maxWords={funding === 'service' ? current.max_length : undefined} />
@@ -195,12 +219,12 @@ function Details({ job, cancel }: { job: PersonalJob; cancel: () => Promise<void
       { key: 'keyword', label: 'Từ khóa', children: job.keyword },
       { key: 'site', label: 'Website', children: job.website_name },
       { key: 'time', label: job.publish_at ? 'Giờ đăng' : job.scheduled_at ? 'Giờ viết' : 'Ngày tạo', children: datetime(job.scheduled_at ?? job.created_at) },
-      { key: 'source', label: 'Nguồn viết', children: `${job.key_mode === 'own' ? 'API key riêng' : 'Tín dụng'} · ${job.model}` },
+      { key: 'source', label: 'Nguồn viết', children: `${jobSource(job)} · ${job.model}` },
       { key: 'state', label: 'Trạng thái', children: <JobState job={job} /> },
       ...(job.id_post ? [{ key: 'post', label: 'ID bài trên website', children: job.id_post }] : []),
     ]} />
     {job.can_cancel && <Popconfirm title={keep ? 'Hủy gửi bài lên website?' : 'Hủy lịch viết và đăng bài?'}
-      description={keep ? 'Bài vẫn được lưu trong CRM và tính lượt nếu dùng tín dụng.' : job.key_mode === 'service' ? 'Lượt tín dụng đang giữ sẽ được trả lại.' : 'Yêu cầu viết bài sẽ được hủy.'}
+      description={keep ? (job.quota_mode === 'credits' ? 'Bài vẫn được lưu trong CRM và tính Credit khi viết thành công.' : 'Bài vẫn được lưu trong CRM và tính lượt nếu dùng tín dụng.') : job.quota_mode === 'credits' ? 'Credit đang tạm giữ sẽ được hoàn lại.' : job.key_mode === 'service' ? 'Lượt tín dụng đang giữ sẽ được trả lại.' : 'Yêu cầu viết bài sẽ được hủy.'}
       onConfirm={cancel} okText="Hủy lịch" cancelText="Giữ lịch">
       <Button danger>Hủy lịch</Button>
     </Popconfirm>}
@@ -253,6 +277,7 @@ function Articles({ plan, query, reload }: { plan: PersonalPlan; query: URLSearc
   }, [active, selected, website]);
   const empty = !sites.loading && !sites.error && !sites.options.length && !website;
   const month = plan.month;
+  const credits = plan.quota_mode === 'credits';
   const connection = plan.connection;
   return <>
     <PageHeading title="Bài viết & lịch đăng" description="Theo dõi bài viết và lịch giao tới từng website theo giờ Việt Nam." action={<Space wrap>
@@ -261,10 +286,10 @@ function Articles({ plan, query, reload }: { plan: PersonalPlan; query: URLSearc
     </Space>} />
     <section className="personal-balance" aria-label="Nguồn viết bài">
       {month ? <div>
-        <span>Tín dụng tháng {displayVietnamTime(plan.at).format('MM/YYYY')}</span>
-        <strong>{number.format(month.remaining)} / {number.format(month.limit)} bài còn lại</strong>
+        <span>{credits ? 'Credit' : 'Tín dụng'} tháng {displayVietnamTime(plan.at).format('MM/YYYY')}</span>
+        <strong>{number.format(month.remaining)} / {number.format(month.limit)} {credits ? 'Credit' : 'bài'} còn lại</strong>
         <small>{number.format(month.used)} đã dùng · {number.format(month.reserved)} đang giữ · Cấp lại {displayVietnamTime(month.resets_at).format('DD/MM')}</small>
-      </div> : <div><span>Gói viết bài</span><strong>API key riêng</strong><small>Bạn chưa được cấp tín dụng tháng.</small></div>}
+      </div> : <div><span>Gói viết bài</span><strong>API key riêng</strong><small>Bạn chưa được cấp hạn mức tháng.</small></div>}
       <div>
         <span>Kết nối AI cá nhân</span>
         <strong>{connection?.model ?? 'Chưa lưu API key'}</strong>
@@ -287,9 +312,9 @@ function Articles({ plan, query, reload }: { plan: PersonalPlan; query: URLSearc
           { title: 'Bài viết', key: 'keyword', render: (_, row) =>
             <button className="table-link table-identity" onClick={() => setSelected(row.id)}>
               <strong>{row.keyword}</strong><small>{row.website_name}</small>
-              {!screens.md && <small>{datetime(row.scheduled_at ?? row.created_at)} · {row.key_mode === 'own' ? 'Key riêng' : 'Tín dụng'}</small>}
+              {!screens.md && <small>{datetime(row.scheduled_at ?? row.created_at)} · {jobSource(row)}</small>}
             </button> },
-          { title: 'Nguồn viết', key: 'source', responsive: ['md'], render: (_, row) => row.key_mode === 'own' ? 'API key riêng' : 'Tín dụng' },
+          { title: 'Nguồn viết', key: 'source', responsive: ['md'], render: (_, row) => jobSource(row) },
           { title: 'Thời gian', key: 'time', responsive: ['md'], render: (_, row) =>
             <div className="table-identity">{datetime(row.scheduled_at ?? row.created_at)}<small>{row.publish_at ? 'Hẹn đăng' : row.scheduled_at ? 'Hẹn viết' : 'Viết ngay'}</small></div> },
           { title: 'Trạng thái', key: 'status', width: screens.md ? 165 : 120, render: (_, row) => <JobState job={row} /> },

@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { listModelsForCustomer } from './api/catalog.js'
 import { ApiError, idSchema, installErrorHandler, notFound } from './api/errors.js'
 import { createJob, writingFields, type Site } from './api/public.js'
+import { packageOf, widgetQuota, type Package } from './api/quota.js'
 import type { Config } from './config.js'
 import { collection, type Database } from './db.js'
 import { digest } from './security.js'
@@ -23,14 +24,9 @@ export function validPreviewAuthorization(header: string | undefined, expected: 
   return timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(expected, 'hex'))
 }
 
-interface PreviewCustomer {
+interface PreviewCustomer extends Omit<Package, 'id'> {
   _id: string
   name: string
-  key_mode: 'own' | 'service'
-  allowed_models: string[]
-  daily_limit: number | null
-  monthly_limit: number | null
-  max_length: number | null
 }
 
 interface PreviewSite {
@@ -132,7 +128,7 @@ export async function buildWidgetPreviewApp(db: Database, config: Config, option
   app.get('/favicon.ico', async (_request, reply) => reply.code(204).send())
   app.get('/admin/ai/models', async () => {
     const { customer } = await customerContext()
-    return { data: await listModelsForCustomer(db, config, customer) }
+    return { data: await listModelsForCustomer(db, config, customer), ...await widgetQuota(db, packageOf(customer)) }
   })
   app.post('/admin/ai/previews', { bodyLimit: WIDGET_REQUEST_BODY_LIMIT }, async (request, reply) => {
     const writing = writingSchema.parse(request.body)
